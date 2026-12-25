@@ -38,7 +38,7 @@ wss.on('connection', (ws, req) => {
   if (!m) return ws.close();
   const id = m[1];
   let room = rooms.get(id);
-  if (!room) rooms.set(id, room = { clients: new Set(), state: { videoId: null, playing: false, time: 0, updatedAt: Date.now() } });
+  if (!room) rooms.set(id, room = { clients: new Set(), state: { videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
   room.clients.add(ws);
 
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
@@ -49,10 +49,13 @@ wss.on('connection', (ws, req) => {
   ws.on('message', (raw) => {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     const s = room.state;
-    if (msg.type === 'load' && typeof msg.videoId === 'string' && /^[\w-]{11}$/.test(msg.videoId)) {
-      Object.assign(s, { videoId: msg.videoId, playing: true, time: 0, updatedAt: Date.now() });
+    if (msg.type === 'loadlist' && typeof msg.playlistId === 'string' && /^[\w-]{10,60}$/.test(msg.playlistId)) {
+      Object.assign(s, { videoId: null, playlistId: msg.playlistId, index: 0, playing: true, time: 0, updatedAt: Date.now() });
+    } else if (msg.type === 'load' && typeof msg.videoId === 'string' && /^[\w-]{11}$/.test(msg.videoId)) {
+      Object.assign(s, { videoId: msg.videoId, playlistId: null, index: 0, playing: true, time: 0, updatedAt: Date.now() });
     } else if (['play', 'pause', 'seek'].includes(msg.type) && typeof msg.time === 'number') {
       s.time = Math.max(0, msg.time);
+      if (Number.isInteger(msg.index) && s.playlistId) s.index = msg.index;
       s.updatedAt = Date.now();
       if (msg.type === 'play') s.playing = true;
       if (msg.type === 'pause') s.playing = false;

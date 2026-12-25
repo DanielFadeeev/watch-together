@@ -27,7 +27,7 @@
 <div id="room" hidden style="width:100%;display:flex;flex-direction:column;align-items:center">
   <h1>🍿 Смотрим вместе</h1>
   <div class="bar">
-    <input id="url" placeholder="Вставь ссылку на YouTube-видео и нажми Enter">
+    <input id="url" placeholder="Ссылка на YouTube-видео или плейлист, Enter">
     <button id="go">Включить</button>
     <button id="copy" class="alt">Скопировать ссылку комнаты</button>
   </div>
@@ -45,7 +45,7 @@ if (!roomId) {
   };
 } else {
   document.getElementById('room').hidden = false;
-  let player, ready = false, pending = null, applying = false, curVideo = null;
+  let player, ready = false, pending = null, applying = false, curVideo = null, curList = null, curIndex = 0;
   const $ = (id) => document.getElementById(id);
   let ws;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
@@ -68,7 +68,17 @@ if (!roomId) {
     } catch {}
     return null;
   }
+  function parseList(s) {
+    try { const l = new URL(s.trim()).searchParams.get('list'); if (l && /^[\w-]{10,60}$/.test(l)) return l; } catch {}
+    return null;
+  }
   function load() {
+    const list = parseList($('url').value);
+    if (list) {
+      $('url').value = '';
+      applyState({ playlistId: list, index: 0, playing: true, time: 0 });
+      return send({ type: 'loadlist', playlistId: list });
+    }
     const id = parseId($('url').value);
     if (!id) return alert('Не похоже на ссылку YouTube');
     $('url').value = '';
@@ -82,7 +92,18 @@ if (!roomId) {
   function applyState(s) {
     if (!ready) { pending = s; return; }
     applying = true;
-    if (s.videoId && s.videoId !== curVideo) {
+    if (s.playlistId) {
+      if (s.playlistId !== curList) {
+        curList = s.playlistId; curVideo = null; curIndex = s.index || 0;
+        player.loadPlaylist({ list: s.playlistId, listType: 'playlist', index: curIndex, startSeconds: s.time });
+        if (!s.playing) setTimeout(() => player.pauseVideo(), 800);
+      } else {
+        if ((s.index || 0) !== player.getPlaylistIndex()) { curIndex = s.index; player.playVideoAt(s.index); }
+        else if (Math.abs(player.getCurrentTime() - s.time) > 1.5) player.seekTo(s.time, true);
+        s.playing ? player.playVideo() : player.pauseVideo();
+      }
+    } else if (s.videoId && s.videoId !== curVideo) {
+      curList = null;
       curVideo = s.videoId;
       player.loadVideoById(s.videoId, s.time);
       if (!s.playing) setTimeout(() => player.pauseVideo(), 500);
@@ -99,6 +120,7 @@ if (!roomId) {
   }
   connect();
 
+  const idx = () => curList ? player.getPlaylistIndex() : undefined;
   let lastTime = 0, lastState = -1;
   window.onYouTubeIframeAPIReady = () => {
     player = new YT.Player('player', {
@@ -109,8 +131,8 @@ if (!roomId) {
         onStateChange: (e) => {
           if (applying) return;
           const t = player.getCurrentTime();
-          if (e.data === YT.PlayerState.PLAYING) send({ type: 'play', time: t });
-          else if (e.data === YT.PlayerState.PAUSED) send({ type: 'pause', time: t });
+          if (e.data === YT.PlayerState.PLAYING) send({ type: 'play', time: t, index: idx() });
+          else if (e.data === YT.PlayerState.PAUSED) send({ type: 'pause', time: t, index: idx() });
         }
       }
     });
@@ -119,7 +141,8 @@ if (!roomId) {
   function watchSeek() {
     if (applying || !curVideo) return;
     const t = player.getCurrentTime();
-    if (Math.abs(t - lastTime - 0.5) > 1.5 && player.getPlayerState() !== -1) send({ type: 'seek', time: t });
+    if (curList) { const i = player.getPlaylistIndex(); if (i !== curIndex) { curIndex = i; lastTime = t; return; } }
+    if (Math.abs(t - lastTime - 0.5) > 1.5 && player.getPlayerState() !== -1) send({ type: 'seek', time: t, index: idx() });
     lastTime = t;
   }
 }
