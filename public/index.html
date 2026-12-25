@@ -20,6 +20,10 @@
   #msg{width:100%;max-width:1340px;background:#3b1219;border:1px solid #e11d48;padding:10px 14px;border-radius:8px;margin-bottom:10px}
   #start{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:20px;padding:16px 28px;z-index:5;box-shadow:0 4px 24px #000a}
   @media(max-width:600px){.bar{flex-wrap:wrap}.bar input{flex-basis:100%}}
+  #voice{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  #voice label{font-size:13px;color:#aaa;display:flex;gap:6px;align-items:center}
+  #vinfo{color:#999;font-size:14px}
+  .hint{color:#777;font-size:12px;margin-top:6px}
   #fx{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4}
   .fly{position:absolute;bottom:0;font-size:42px;animation:fly 2.6s ease-out forwards}
   @keyframes fly{to{transform:translateY(-320px) scale(1.4);opacity:0}}
@@ -58,6 +62,13 @@
     <div id="left">
       <div id="wrap"><div id="player"></div><div id="fx"></div><button id="start" hidden></button></div>
       <div id="reacts"></div>
+      <div id="voice">
+        <button id="vjoin">🎙 Войти в голосовой чат</button>
+        <button id="vmute" class="alt" hidden>🎤 Микрофон включён</button>
+        <label id="vvol" hidden>Громкость друзей <input type="range" id="vrange" min="0" max="100" value="100"></label>
+        <span id="vinfo"></span>
+      </div>
+      <div class="hint">🎧 Для звонка лучше в наушниках — тогда друзья не услышат видео из твоих колонок.</div>
     </div>
     <aside id="chat">
       <div id="chead"><b>💬 Чат</b><button id="rename" class="alt">Ник: <span id="nick"></span></button></div>
@@ -125,13 +136,91 @@ if (!roomId) {
     $('reacts').appendChild(b);
   }
 
+
+  // ---------- Голосовой чат (WebRTC, каждый с каждым) ----------
+  const ICE = { iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
+  ] };
+  let myId = null, localStream = null, inVoice = false, voiceCount = 0;
+  const peers = new Map(); // id -> { pc, audio, queue }
+  function vinfo() { $('vinfo').textContent = voiceCount ? '🎙 В звонке: ' + voiceCount : ''; }
+  function makePeer(id, initiator) {
+    const pc = new RTCPeerConnection(ICE);
+    const peer = { pc, audio: document.createElement('audio'), queue: [] };
+    peer.audio.autoplay = true; peer.audio.playsInline = true; peer.audio.volume = $('vrange').value / 100;
+    document.body.appendChild(peer.audio);
+    peers.set(id, peer);
+    localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+    pc.onicecandidate = (e) => e.candidate && send({ type: 'vsig', to: id, data: { candidate: e.candidate } });
+    pc.ontrack = (e) => { peer.audio.srcObject = e.streams[0]; peer.audio.play().catch(() => {}); };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') pc.restartIce && pc.restartIce(); };
+    if (initiator) pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => send({ type: 'vsig', to: id, data: { sdp: pc.localDescription } }));
+    return peer;
+  }
+  function dropPeer(id) {
+    const p = peers.get(id); if (!p) return;
+    p.pc.close(); p.audio.srcObject = null; p.audio.remove(); peers.delete(id);
+  }
+  async function onSignal(from, data) {
+    if (!inVoice) return;
+    const peer = peers.get(from) || makePeer(from, false);
+    const pc = peer.pc;
+    try {
+      if (data.sdp) {
+        await pc.setRemoteDescription(data.sdp);
+        for (const c of peer.queue.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+        if (data.sdp.type === 'offer') {
+          await pc.setLocalDescription(await pc.createAnswer());
+          send({ type: 'vsig', to: from, data: { sdp: pc.localDescription } });
+        }
+      } else if (data.candidate) {
+        if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
+        else peer.queue.push(data.candidate);
+      }
+    } catch (err) { console.warn('voice', err); }
+  }
+  async function joinVoice() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return alert('Браузер не поддерживает микрофон (нужен https).');
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch { return alert('Нет доступа к микрофону. Разреши его в настройках браузера.'); }
+    inVoice = true; interacted = true;
+    $('vjoin').textContent = '📞 Выйти из звонка'; $('vmute').hidden = false; $('vvol').hidden = false;
+    send({ type: 'vjoin' });
+  }
+  function leaveVoice() {
+    send({ type: 'vleave' });
+    inVoice = false;
+    [...peers.keys()].forEach(dropPeer);
+    if (localStream) localStream.getTracks().forEach((t) => t.stop());
+    localStream = null;
+    $('vjoin').textContent = '🎙 Войти в голосовой чат'; $('vmute').hidden = true; $('vvol').hidden = true;
+    $('vmute').textContent = '🎤 Микрофон включён'; $('vmute').classList.add('alt');
+  }
+  $('vjoin').onclick = () => inVoice ? leaveVoice() : joinVoice();
+  $('vmute').onclick = () => {
+    const t = localStream && localStream.getAudioTracks()[0]; if (!t) return;
+    t.enabled = !t.enabled;
+    $('vmute').textContent = t.enabled ? '🎤 Микрофон включён' : '🔇 Микрофон выключен';
+    $('vmute').classList.toggle('alt', t.enabled);
+  };
+  $('vrange').oninput = () => peers.forEach((p) => { p.audio.volume = $('vrange').value / 100; });
+  function onVoiceMsg(m) {
+    if (m.type === 'hello') myId = m.id;
+    if (m.type === 'voice') { voiceCount = m.count; vinfo(); }
+    if (m.type === 'vpeers' && inVoice) m.ids.forEach((id) => { dropPeer(id); makePeer(id, true); });
+    if (m.type === 'vsig') onSignal(m.from, m.data);
+    if (m.type === 'vleft') dropPeer(m.id);
+  }
+
   // ---------- WebSocket ----------
   let ws, retry = 0;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
-    ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; };
-    ws.onclose = () => { $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
+    ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; if (inVoice) send({ type: 'vjoin' }); };
+    ws.onclose = () => { [...peers.keys()].forEach(dropPeer); $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.type === 'users') $('users').textContent = m.count;
@@ -139,6 +228,7 @@ if (!roomId) {
       if (m.type === 'history') { $('log').textContent = ''; m.items.forEach(addChat); }
       if (m.type === 'chat') addChat(m);
       if (m.type === 'react') fly(m.emoji);
+      onVoiceMsg(m);
     };
   }
   setInterval(() => send({ type: 'sync' }), 5000); // keep-alive + коррекция дрейфа
