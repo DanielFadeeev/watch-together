@@ -49,6 +49,7 @@ wss.on('connection', (ws, req) => {
   ws.on('message', (raw) => {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     const s = room.state;
+    if (msg.type === 'sync') return send({ type: 'state', ...s, time: currentTime(s), cmd: 'sync' });
     if (msg.type === 'loadlist' && typeof msg.playlistId === 'string' && /^[\w-]{10,60}$/.test(msg.playlistId)) {
       Object.assign(s, { videoId: null, playlistId: msg.playlistId, index: 0, playing: true, time: 0, updatedAt: Date.now() });
     } else if (msg.type === 'load' && typeof msg.videoId === 'string' && /^[\w-]{11}$/.test(msg.videoId)) {

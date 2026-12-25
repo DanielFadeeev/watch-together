@@ -12,9 +12,12 @@
   input{flex:1;padding:12px;border-radius:8px;border:1px solid #333;background:#1b1b24;color:#eee;font-size:16px}
   button{padding:12px 18px;border:0;border-radius:8px;background:#e11d48;color:#fff;font-size:16px;cursor:pointer}
   button.alt{background:#2b2b3a}
-  #wrap{width:100%;max-width:960px;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+  #wrap{position:relative;width:100%;max-width:960px;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
   #wrap iframe{width:100%;height:100%}
   .info{margin-top:12px;color:#999;font-size:14px}
+  #msg{width:100%;max-width:960px;background:#3b1219;border:1px solid #e11d48;padding:10px 14px;border-radius:8px;margin-bottom:10px}
+  #start{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:20px;padding:16px 28px;z-index:5;box-shadow:0 4px 24px #000a}
+  @media(max-width:600px){.bar{flex-wrap:wrap}.bar input{flex-basis:100%}}
   #home{text-align:center;margin-top:20vh}
 </style>
 </head>
@@ -31,118 +34,181 @@
     <button id="go">Включить</button>
     <button id="copy" class="alt">Скопировать ссылку комнаты</button>
   </div>
-  <div id="wrap"><div id="player"></div></div>
+  <div id="msg" hidden></div>
+  <div id="wrap"><div id="player"></div><button id="start" hidden></button></div>
   <div class="info">Зрителей: <span id="users">1</span> · <span id="status">подключение…</span></div>
 </div>
-<script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const roomId = (location.pathname.match(/^\/r\/([\w-]+)/) || [])[1];
+const $ = (id) => document.getElementById(id);
 if (!roomId) {
-  document.getElementById('home').hidden = false;
-  document.getElementById('create').onclick = () => {
+  $('home').hidden = false;
+  $('create').onclick = () => {
     const id = Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 4);
     location.href = '/r/' + id;
   };
 } else {
-  document.getElementById('room').hidden = false;
-  let player, ready = false, pending = null, applying = false, curVideo = null, curList = null, curIndex = 0;
-  const $ = (id) => document.getElementById(id);
-  let ws;
+  $('room').hidden = false;
+  let player, ready = false, pending = null, applying = 0, curVideo = null, curList = null, curIndex = 0;
+  let want = null;            // последнее известное состояние комнаты {playing,time,at}
+  let interacted = false;     // был ли клик пользователя (иначе браузер блокирует звук/автоплей)
+  let lastTime = 0, apiLoaded = false;
+  const YTS = () => window.YT && YT.PlayerState;
+
+  function setMsg(t) { $('msg').textContent = t || ''; $('msg').hidden = !t; }
+  function wantTime() { return want ? (want.playing ? want.time + (Date.now() - want.at) / 1000 : want.time) : 0; }
+  addEventListener('pointerdown', () => { interacted = true; }, true);
+
+  // ---------- WebSocket ----------
+  let ws, retry = 0;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
-    ws.onopen = () => $('status').textContent = 'онлайн';
-    ws.onclose = () => { $('status').textContent = 'переподключение…'; setTimeout(connect, 1500); };
-    ws.onmessage = onMsg;
+    ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; };
+    ws.onclose = () => { $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.type === 'users') $('users').textContent = m.count;
+      if (m.type === 'state') applyState(m, m.cmd === 'sync');
+    };
   }
+  setInterval(() => send({ type: 'sync' }), 5000); // keep-alive + коррекция дрейфа
+  connect();
 
+  // ---------- Ссылки ----------
   function parseId(s) {
     s = s.trim();
     if (/^[\w-]{11}$/.test(s)) return s;
     try {
-      const u = new URL(s);
+      const u = new URL(/^https?:/.test(s) ? s : 'https://' + s);
       if (u.hostname === 'youtu.be') return u.pathname.slice(1, 12);
-      if (u.searchParams.get('v')) return u.searchParams.get('v');
-      const m = u.pathname.match(/\/(embed|shorts|live)\/([\w-]{11})/);
+      if (u.searchParams.get('v')) return u.searchParams.get('v').slice(0, 11);
+      const m = u.pathname.match(/\/(embed|shorts|live|v)\/([\w-]{11})/);
       if (m) return m[2];
     } catch {}
     return null;
   }
   function parseList(s) {
-    try { const l = new URL(s.trim()).searchParams.get('list'); if (l && /^[\w-]{10,60}$/.test(l)) return l; } catch {}
+    try {
+      const u = new URL(/^https?:/.test(s.trim()) ? s.trim() : 'https://' + s.trim());
+      const l = u.searchParams.get('list');
+      if (l && /^[\w-]{10,60}$/.test(l) && !/^RD/.test(l)) return l; // RD* (микс) в iframe не работает
+    } catch {}
     return null;
   }
   function load() {
-    const list = parseList($('url').value);
-    if (list) {
-      $('url').value = '';
-      applyState({ playlistId: list, index: 0, playing: true, time: 0 });
-      return send({ type: 'loadlist', playlistId: list });
-    }
-    const id = parseId($('url').value);
-    if (!id) return alert('Не похоже на ссылку YouTube');
+    const raw = $('url').value;
+    const list = parseList(raw);
+    const id = parseId(raw);
+    if (!list && !id) return alert('Не похоже на ссылку YouTube');
     $('url').value = '';
-    applyState({ videoId: id, playing: true, time: 0 });
-    send({ type: 'load', videoId: id });
+    interacted = true;
+    setMsg('');
+    if (list) { applyState({ playlistId: list, index: 0, playing: true, time: 0 }); send({ type: 'loadlist', playlistId: list }); }
+    else { applyState({ videoId: id, playing: true, time: 0 }); send({ type: 'load', videoId: id }); }
   }
   $('go').onclick = load;
   $('url').onkeydown = (e) => e.key === 'Enter' && load();
-  $('copy').onclick = () => navigator.clipboard.writeText(location.href).then(() => { $('copy').textContent = 'Скопировано ✓'; setTimeout(() => $('copy').textContent = 'Скопировать ссылку комнаты', 1500); });
+  $('copy').onclick = () => {
+    const done = () => { $('copy').textContent = 'Скопировано ✓'; setTimeout(() => $('copy').textContent = 'Скопировать ссылку комнаты', 1500); };
+    (navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject()).then(done, () => { prompt('Скопируй ссылку:', location.href); });
+  };
+  $('start').onclick = () => {
+    interacted = true;
+    $('start').hidden = true;
+    if (!ready) return;
+    player.unMute(); player.setVolume(100);
+    applying++; setTimeout(() => applying--, 800);
+    player.seekTo(wantTime(), true);
+    want && want.playing ? player.playVideo() : player.pauseVideo();
+  };
 
-  function applyState(s) {
+  // ---------- Применение состояния ----------
+  function guard(ms) { applying++; setTimeout(() => applying--, ms || 900); }
+  function applyState(s, soft) {
+    want = { playing: s.playing, time: s.time, at: Date.now() };
     if (!ready) { pending = s; return; }
-    applying = true;
+    if (!s.videoId && !s.playlistId) return;
+    guard();
+    if (!interacted && s.playing) player.mute(); // автоплей без клика разрешён только без звука
+
     if (s.playlistId) {
       if (s.playlistId !== curList) {
-        curList = s.playlistId; curVideo = null; curIndex = s.index || 0;
+        curList = s.playlistId; curVideo = s.playlistId; curIndex = s.index || 0;
         player.loadPlaylist({ list: s.playlistId, listType: 'playlist', index: curIndex, startSeconds: s.time });
-        if (!s.playing) setTimeout(() => player.pauseVideo(), 800);
+        if (!s.playing) setTimeout(() => player.pauseVideo(), 1200);
       } else {
-        if ((s.index || 0) !== player.getPlaylistIndex()) { curIndex = s.index; player.playVideoAt(s.index); }
-        else if (Math.abs(player.getCurrentTime() - s.time) > 1.5) player.seekTo(s.time, true);
-        s.playing ? player.playVideo() : player.pauseVideo();
+        const i = s.index || 0;
+        if (i !== player.getPlaylistIndex()) { curIndex = i; player.playVideoAt(i); }
+        else if (Math.abs(player.getCurrentTime() - s.time) > (soft ? 2.5 : 1.2)) player.seekTo(s.time, true);
+        syncPlay(s.playing, soft);
       }
-    } else if (s.videoId && s.videoId !== curVideo) {
-      curList = null;
-      curVideo = s.videoId;
+    } else if (s.videoId !== curVideo || curList) {
+      curList = null; curVideo = s.videoId;
       player.loadVideoById(s.videoId, s.time);
-      if (!s.playing) setTimeout(() => player.pauseVideo(), 500);
-    } else if (s.videoId) {
-      if (Math.abs(player.getCurrentTime() - s.time) > 1.5) player.seekTo(s.time, true);
-      s.playing ? player.playVideo() : player.pauseVideo();
+      if (!s.playing) setTimeout(() => player.pauseVideo(), 1200);
+    } else {
+      if (Math.abs(player.getCurrentTime() - s.time) > (soft ? 2.5 : 1.2)) player.seekTo(s.time, true);
+      syncPlay(s.playing, soft);
     }
-    setTimeout(() => applying = false, 800);
+    if (s.playing) setTimeout(checkAutoplay, 2500);
   }
-  function onMsg(e) {
-    const m = JSON.parse(e.data);
-    if (m.type === 'users') $('users').textContent = m.count;
-    if (m.type === 'state') applyState(m);
+  function syncPlay(playing, soft) {
+    const st = player.getPlayerState(), S = YTS();
+    if (playing && st !== S.PLAYING && st !== S.BUFFERING) player.playVideo();
+    else if (!playing && st === S.PLAYING) player.pauseVideo();
   }
-  connect();
+  // Если у зрителя видео не пошло (автоплей заблокирован) — показываем кнопку
+  function checkAutoplay() {
+    if (!ready || !want || !want.playing) return;
+    const st = player.getPlayerState(), S = YTS();
+    if (st !== S.PLAYING && st !== S.BUFFERING) { $('start').textContent = '▶ Нажми, чтобы начать смотреть'; $('start').hidden = false; }
+    else if (!interacted && player.isMuted()) { $('start').textContent = '🔊 Включить звук'; $('start').hidden = false; }
+    else $('start').hidden = true;
+  }
 
+  // ---------- YouTube плеер ----------
   const idx = () => curList ? player.getPlaylistIndex() : undefined;
-  let lastTime = 0, lastState = -1;
+  const ERR = { 2: 'неверная ссылка на видео', 5: 'ошибка HTML5-плеера', 100: 'видео не найдено или приватное', 101: 'автор запретил встраивание', 150: 'автор запретил встраивание' };
   window.onYouTubeIframeAPIReady = () => {
+    apiLoaded = true;
     player = new YT.Player('player', {
       width: '100%', height: '100%',
-      playerVars: { playsinline: 1, rel: 0 },
+      playerVars: { playsinline: 1, rel: 0, origin: location.origin, enablejsapi: 1 },
       events: {
-        onReady: () => { ready = true; if (pending) applyState(pending); setInterval(watchSeek, 500); },
+        onReady: () => {
+          ready = true;
+          if (pending) { const p = pending; pending = null; applyState(p); }
+          setInterval(watchSeek, 500);
+        },
         onStateChange: (e) => {
+          const S = YT.PlayerState;
+          if (e.data === S.PLAYING) { setMsg(''); $('start').hidden = true; if (!interacted && player.isMuted()) checkAutoplay(); }
           if (applying) return;
           const t = player.getCurrentTime();
-          if (e.data === YT.PlayerState.PLAYING) send({ type: 'play', time: t, index: idx() });
-          else if (e.data === YT.PlayerState.PAUSED) send({ type: 'pause', time: t, index: idx() });
-        }
+          if (e.data === S.PLAYING) { want = { playing: true, time: t, at: Date.now() }; send({ type: 'play', time: t, index: idx() }); }
+          else if (e.data === S.PAUSED) { want = { playing: false, time: t, at: Date.now() }; send({ type: 'pause', time: t, index: idx() }); }
+        },
+        onError: (e) => setMsg('⚠️ Видео не воспроизводится: ' + (ERR[e.data] || 'ошибка ' + e.data) + (curList ? ' (переключись на следующее)' : '')),
       }
     });
   };
-  // detect manual seeks
+  // загрузка API после объявления колбэка + обработка блокировки
+  const sc = document.createElement('script');
+  sc.src = 'https://www.youtube.com/iframe_api';
+  sc.onerror = () => setMsg('⚠️ Не удалось загрузить YouTube. Возможно, он заблокирован у тебя — попробуй VPN.');
+  document.head.appendChild(sc);
+  setTimeout(() => { if (!apiLoaded) setMsg('⚠️ YouTube-плеер не загрузился. Проверь интернет/VPN и обнови страницу.'); }, 12000);
+
+  // ---------- Определение перемотки ----------
   function watchSeek() {
-    if (applying || !curVideo) return;
+    if (applying || !curVideo || !ready) return;
+    const st = player.getPlayerState(), S = YT.PlayerState;
+    if (st === S.UNSTARTED || st === S.BUFFERING || st === S.CUED) { lastTime = player.getCurrentTime(); return; }
     const t = player.getCurrentTime();
-    if (curList) { const i = player.getPlaylistIndex(); if (i !== curIndex) { curIndex = i; lastTime = t; return; } }
-    if (Math.abs(t - lastTime - 0.5) > 1.5 && player.getPlayerState() !== -1) send({ type: 'seek', time: t, index: idx() });
+    if (curList) { const i = player.getPlaylistIndex(); if (i !== curIndex) { curIndex = i; lastTime = t; send({ type: 'seek', time: t, index: i }); return; } }
+    const expected = lastTime + (st === S.PLAYING ? 0.5 : 0);
+    if (Math.abs(t - expected) > 1.5) { want = { playing: st === S.PLAYING, time: t, at: Date.now() }; send({ type: 'seek', time: t, index: idx() }); }
     lastTime = t;
   }
 }
