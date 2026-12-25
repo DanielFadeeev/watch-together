@@ -21,6 +21,7 @@
   #start{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:20px;padding:16px 28px;z-index:5;box-shadow:0 4px 24px #000a}
   @media(max-width:600px){.bar{flex-wrap:wrap}.bar input{flex-basis:100%}}
   #voice{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  #voice [hidden]{display:none !important}
   #voice label{font-size:13px;color:#aaa;display:flex;gap:6px;align-items:center}
   #vinfo{color:#999;font-size:14px}
   .hint{color:#777;font-size:12px;margin-top:6px}
@@ -66,7 +67,8 @@
         <button id="vjoin">🎙 Войти в голосовой чат</button>
         <button id="vmute" class="alt" hidden>🎤 Микрофон включён</button>
         <label id="vvol" hidden>Громкость друзей <input type="range" id="vrange" min="0" max="100" value="100"></label>
-        <span id="vinfo"></span>
+        <button id="vunlock" class="alt" hidden>🔊 Включить звук друзей</button>
+        <span id="vinfo" role="status" aria-live="polite"></span>
       </div>
       <div class="hint">🎧 Для звонка лучше в наушниках — тогда друзья не услышат видео из твоих колонок.</div>
     </div>
@@ -78,6 +80,7 @@
   </div>
   <div class="info">Зрителей: <span id="users">1</span> · <span id="status">подключение…</span></div>
 </div>
+<script src="/voice.js"></script>
 <script>
 const roomId = (location.pathname.match(/^\/r\/([\w-]+)/) || [])[1];
 const $ = (id) => document.getElementById(id);
@@ -137,90 +140,39 @@ if (!roomId) {
   }
 
 
-  // ---------- Голосовой чат (WebRTC, каждый с каждым) ----------
-  const ICE = { iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
-  ] };
-  let myId = null, localStream = null, inVoice = false, voiceCount = 0;
-  const peers = new Map(); // id -> { pc, audio, queue }
-  function vinfo() { $('vinfo').textContent = voiceCount ? '🎙 В звонке: ' + voiceCount : ''; }
-  function makePeer(id, initiator) {
-    const pc = new RTCPeerConnection(ICE);
-    const peer = { pc, audio: document.createElement('audio'), queue: [] };
-    peer.audio.autoplay = true; peer.audio.playsInline = true; peer.audio.volume = $('vrange').value / 100;
-    document.body.appendChild(peer.audio);
-    peers.set(id, peer);
-    localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
-    pc.onicecandidate = (e) => e.candidate && send({ type: 'vsig', to: id, data: { candidate: e.candidate } });
-    pc.ontrack = (e) => { peer.audio.srcObject = e.streams[0]; peer.audio.play().catch(() => {}); };
-    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') pc.restartIce && pc.restartIce(); };
-    if (initiator) pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => send({ type: 'vsig', to: id, data: { sdp: pc.localDescription } }));
-    return peer;
-  }
-  function dropPeer(id) {
-    const p = peers.get(id); if (!p) return;
-    p.pc.close(); p.audio.srcObject = null; p.audio.remove(); peers.delete(id);
-  }
-  async function onSignal(from, data) {
-    if (!inVoice) return;
-    const peer = peers.get(from) || makePeer(from, false);
-    const pc = peer.pc;
-    try {
-      if (data.sdp) {
-        await pc.setRemoteDescription(data.sdp);
-        for (const c of peer.queue.splice(0)) await pc.addIceCandidate(c).catch(() => {});
-        if (data.sdp.type === 'offer') {
-          await pc.setLocalDescription(await pc.createAnswer());
-          send({ type: 'vsig', to: from, data: { sdp: pc.localDescription } });
-        }
-      } else if (data.candidate) {
-        if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
-        else peer.queue.push(data.candidate);
-      }
-    } catch (err) { console.warn('voice', err); }
-  }
-  async function joinVoice() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return alert('Браузер не поддерживает микрофон (нужен https).');
-    try {
-      localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch { return alert('Нет доступа к микрофону. Разреши его в настройках браузера.'); }
-    inVoice = true; interacted = true;
-    $('vjoin').textContent = '📞 Выйти из звонка'; $('vmute').hidden = false; $('vvol').hidden = false;
-    send({ type: 'vjoin' });
-  }
-  function leaveVoice() {
-    send({ type: 'vleave' });
-    inVoice = false;
-    [...peers.keys()].forEach(dropPeer);
-    if (localStream) localStream.getTracks().forEach((t) => t.stop());
-    localStream = null;
-    $('vjoin').textContent = '🎙 Войти в голосовой чат'; $('vmute').hidden = true; $('vvol').hidden = true;
-    $('vmute').textContent = '🎤 Микрофон включён'; $('vmute').classList.add('alt');
-  }
-  $('vjoin').onclick = () => inVoice ? leaveVoice() : joinVoice();
-  $('vmute').onclick = () => {
-    const t = localStream && localStream.getAudioTracks()[0]; if (!t) return;
-    t.enabled = !t.enabled;
-    $('vmute').textContent = t.enabled ? '🎤 Микрофон включён' : '🔇 Микрофон выключен';
-    $('vmute').classList.toggle('alt', t.enabled);
-  };
-  $('vrange').oninput = () => peers.forEach((p) => { p.audio.volume = $('vrange').value / 100; });
-  function onVoiceMsg(m) {
-    if (m.type === 'hello') myId = m.id;
-    if (m.type === 'voice') { voiceCount = m.count; vinfo(); }
-    if (m.type === 'vpeers' && inVoice) m.ids.forEach((id) => { dropPeer(id); makePeer(id, true); });
-    if (m.type === 'vsig') onSignal(m.from, m.data);
-    if (m.type === 'vleft') dropPeer(m.id);
-  }
+  // ---------- Голосовой чат (WebRTC) ----------
+  const voice = new VoiceChat({
+    send: m => send(m),
+    getConfig: async () => {
+      const res = await fetch('/voice-config', {cache:'no-store'});
+      if (!res.ok) throw new Error('Нет настроек голосового чата');
+      return await res.json();
+    },
+    ui: state => {
+      $('vjoin').textContent = state.joining ? 'Подключаю микрофон…' : state.active ? '📞 Выйти из звонка' : '🎙 Войти в голосовой чат';
+      $('vjoin').disabled = state.joining;
+      $('vmute').hidden = $('vvol').hidden = !state.active;
+      $('vmute').textContent = state.muted ? '🔇 Микрофон выключен' : '🎤 Микрофон включён';
+      $('vmute').classList.toggle('alt', !state.muted);
+      $('vunlock').hidden = !state.blocked;
+      const status = state.count ? '🎙 В звонке: ' + state.count : '';
+      const connection = state.active ? ' · Связь: ' + state.connected + '/' + Math.max(0,state.count-1) : '';
+      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Возможно, нужен TURN.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
+    }
+  });
+  $('vjoin').onclick = () => voice.active ? voice.leave() : voice.join();
+  $('vmute').onclick = () => voice.mute();
+  $('vunlock').onclick = () => voice.unlock();
+  $('vrange').oninput = () => voice.setVolume($('vrange').value / 100);
+  addEventListener('pagehide', () => voice.leave());
 
   // ---------- WebSocket ----------
   let ws, retry = 0;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
-    ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; if (inVoice) send({ type: 'vjoin' }); };
-    ws.onclose = () => { [...peers.keys()].forEach(dropPeer); $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
+    ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; };
+    ws.onclose = () => { voice.disconnected(); $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.type === 'users') $('users').textContent = m.count;
@@ -228,7 +180,7 @@ if (!roomId) {
       if (m.type === 'history') { $('log').textContent = ''; m.items.forEach(addChat); }
       if (m.type === 'chat') addChat(m);
       if (m.type === 'react') fly(m.emoji);
-      onVoiceMsg(m);
+      voice.onMessage(m);
     };
   }
   setInterval(() => send({ type: 'sync' }), 5000); // keep-alive + коррекция дрейфа
