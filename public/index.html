@@ -47,10 +47,14 @@ if (!roomId) {
   document.getElementById('room').hidden = false;
   let player, ready = false, pending = null, applying = false, curVideo = null;
   const $ = (id) => document.getElementById(id);
-  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
-  const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
-  ws.onopen = () => $('status').textContent = 'онлайн';
-  ws.onclose = () => $('status').textContent = 'отключено, обнови страницу';
+  let ws;
+  const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+  function connect() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
+    ws.onopen = () => $('status').textContent = 'онлайн';
+    ws.onclose = () => { $('status').textContent = 'переподключение…'; setTimeout(connect, 1500); };
+    ws.onmessage = onMsg;
+  }
 
   function parseId(s) {
     s = s.trim();
@@ -88,11 +92,12 @@ if (!roomId) {
     }
     setTimeout(() => applying = false, 800);
   }
-  ws.onmessage = (e) => {
+  function onMsg(e) {
     const m = JSON.parse(e.data);
     if (m.type === 'users') $('users').textContent = m.count;
     if (m.type === 'state') applyState(m);
-  };
+  }
+  connect();
 
   let lastTime = 0, lastState = -1;
   window.onYouTubeIframeAPIReady = () => {
