@@ -8,16 +8,35 @@
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,sans-serif;background:#0f0f14;color:#eee;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:20px}
   h1{margin:8px 0 16px}
-  .bar{display:flex;gap:8px;width:100%;max-width:960px;margin-bottom:12px}
+  .bar{display:flex;gap:8px;width:100%;max-width:1340px;margin-bottom:12px}
   input{flex:1;padding:12px;border-radius:8px;border:1px solid #333;background:#1b1b24;color:#eee;font-size:16px}
   button{padding:12px 18px;border:0;border-radius:8px;background:#e11d48;color:#fff;font-size:16px;cursor:pointer}
   button.alt{background:#2b2b3a}
-  #wrap{position:relative;width:100%;max-width:960px;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+  #main{display:flex;gap:12px;width:100%;max-width:1340px;align-items:flex-start}
+  #left{flex:1;min-width:0}
+  #wrap{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
   #wrap iframe{width:100%;height:100%}
   .info{margin-top:12px;color:#999;font-size:14px}
-  #msg{width:100%;max-width:960px;background:#3b1219;border:1px solid #e11d48;padding:10px 14px;border-radius:8px;margin-bottom:10px}
+  #msg{width:100%;max-width:1340px;background:#3b1219;border:1px solid #e11d48;padding:10px 14px;border-radius:8px;margin-bottom:10px}
   #start{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:20px;padding:16px 28px;z-index:5;box-shadow:0 4px 24px #000a}
   @media(max-width:600px){.bar{flex-wrap:wrap}.bar input{flex-basis:100%}}
+  #fx{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4}
+  .fly{position:absolute;bottom:0;font-size:42px;animation:fly 2.6s ease-out forwards}
+  @keyframes fly{to{transform:translateY(-320px) scale(1.4);opacity:0}}
+  #reacts{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+  #reacts button{background:#1b1b24;font-size:24px;padding:6px 12px}
+  #reacts button:active{transform:scale(.9)}
+  #chat{width:320px;height:calc(min(100vw - 40px,1340px) * 0.5);max-height:80vh;min-height:360px;display:flex;flex-direction:column;background:#15151d;border-radius:12px;padding:10px}
+  #chead{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+  #chead button{padding:4px 8px;font-size:12px}
+  #log{flex:1;overflow-y:auto;font-size:14px;display:flex;flex-direction:column;gap:6px;word-break:break-word}
+  #log .n{font-weight:600}
+  #log .t{color:#888;font-size:11px;margin-left:4px}
+  #log .sys{color:#888;font-style:italic}
+  #cform{display:flex;gap:6px;margin-top:8px}
+  #cform input{padding:10px;font-size:15px;min-width:0}
+  #cform button{padding:10px 14px}
+  @media(max-width:900px){#main{flex-direction:column}#chat{width:100%;height:340px;min-height:0}}
   #home{text-align:center;margin-top:20vh}
 </style>
 </head>
@@ -35,7 +54,17 @@
     <button id="copy" class="alt">Скопировать ссылку комнаты</button>
   </div>
   <div id="msg" hidden></div>
-  <div id="wrap"><div id="player"></div><button id="start" hidden></button></div>
+  <div id="main">
+    <div id="left">
+      <div id="wrap"><div id="player"></div><div id="fx"></div><button id="start" hidden></button></div>
+      <div id="reacts"></div>
+    </div>
+    <aside id="chat">
+      <div id="chead"><b>💬 Чат</b><button id="rename" class="alt">Ник: <span id="nick"></span></button></div>
+      <div id="log"></div>
+      <form id="cform"><input id="ctext" maxlength="300" placeholder="Напиши что-нибудь…" autocomplete="off"><button>➤</button></form>
+    </aside>
+  </div>
   <div class="info">Зрителей: <span id="users">1</span> · <span id="status">подключение…</span></div>
 </div>
 <script>
@@ -59,6 +88,43 @@ if (!roomId) {
   function wantTime() { return want ? (want.playing ? want.time + (Date.now() - want.at) / 1000 : want.time) : 0; }
   addEventListener('pointerdown', () => { interacted = true; }, true);
 
+
+  // ---------- Чат и реакции ----------
+  let nick = localStorage.getItem('nick');
+  if (!nick) { nick = (prompt('Как тебя зовут?') || '').trim().slice(0, 20) || 'Аноним' + Math.floor(Math.random() * 100); localStorage.setItem('nick', nick); }
+  $('nick').textContent = nick;
+  $('rename').onclick = () => { const n = (prompt('Новый ник:', nick) || '').trim().slice(0, 20); if (n) { nick = n; localStorage.setItem('nick', n); $('nick').textContent = n; } };
+  const colors = ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#c084fc', '#f472b6', '#2dd4bf'];
+  const colorOf = (n) => colors[[...n].reduce((a, c) => a + c.charCodeAt(0), 0) % colors.length];
+  function addChat(m) {
+    const log = $('log'), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    const row = document.createElement('div');
+    const n = document.createElement('span'); n.className = 'n'; n.style.color = colorOf(m.name); n.textContent = m.name;
+    const t = document.createElement('span'); t.className = 't'; t.textContent = new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    row.append(n, t, document.createElement('br'), document.createTextNode(m.text));
+    log.appendChild(row);
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  $('cform').onsubmit = (e) => {
+    e.preventDefault();
+    const text = $('ctext').value.trim();
+    if (!text) return;
+    send({ type: 'chat', name: nick, text });
+    $('ctext').value = '';
+  };
+  function fly(emoji) {
+    const d = document.createElement('div');
+    d.className = 'fly'; d.textContent = emoji;
+    d.style.left = 5 + Math.random() * 88 + '%';
+    $('fx').appendChild(d);
+    setTimeout(() => d.remove(), 2700);
+  }
+  for (const e of ['❤️', '😂', '🔥', '😮', '👍', '😢', '🎉', '💀']) {
+    const b = document.createElement('button'); b.textContent = e;
+    b.onclick = () => send({ type: 'react', emoji: e });
+    $('reacts').appendChild(b);
+  }
+
   // ---------- WebSocket ----------
   let ws, retry = 0;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
@@ -70,6 +136,9 @@ if (!roomId) {
       const m = JSON.parse(e.data);
       if (m.type === 'users') $('users').textContent = m.count;
       if (m.type === 'state') applyState(m, m.cmd === 'sync');
+      if (m.type === 'history') { $('log').textContent = ''; m.items.forEach(addChat); }
+      if (m.type === 'chat') addChat(m);
+      if (m.type === 'react') fly(m.emoji);
     };
   }
   setInterval(() => send({ type: 'sync' }), 5000); // keep-alive + коррекция дрейфа

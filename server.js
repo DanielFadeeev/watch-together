@@ -38,17 +38,32 @@ wss.on('connection', (ws, req) => {
   if (!m) return ws.close();
   const id = m[1];
   let room = rooms.get(id);
-  if (!room) rooms.set(id, room = { clients: new Set(), state: { videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
+  if (!room) rooms.set(id, room = { clients: new Set(), chat: [], state: { videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
   room.clients.add(ws);
 
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   send({ type: 'state', ...room.state, time: currentTime(room.state) });
+  send({ type: 'history', items: room.chat });
   broadcast(room, { type: 'users', count: room.clients.size });
   send({ type: 'users', count: room.clients.size });
 
   ws.on('message', (raw) => {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     const s = room.state;
+    const now = Date.now();
+    ws.hits = (ws.hits || []).filter((t) => now - t < 3000); ws.hits.push(now);
+    if (ws.hits.length > 15) return; // анти-флуд
+    if (msg.type === 'chat') {
+      const text = String(msg.text || '').trim().slice(0, 300), name = String(msg.name || 'Аноним').trim().slice(0, 20) || 'Аноним';
+      if (!text) return;
+      const item = { name, text, ts: now };
+      room.chat.push(item); if (room.chat.length > 50) room.chat.shift();
+      return broadcast(room, { type: 'chat', ...item });
+    }
+    if (msg.type === 'react') {
+      if (!['❤️', '😂', '🔥', '😮', '👍', '😢', '🎉', '💀'].includes(msg.emoji)) return;
+      return broadcast(room, { type: 'react', emoji: msg.emoji });
+    }
     if (msg.type === 'sync') return send({ type: 'state', ...s, time: currentTime(s), cmd: 'sync' });
     if (msg.type === 'loadlist' && typeof msg.playlistId === 'string' && /^[\w-]{10,60}$/.test(msg.playlistId)) {
       Object.assign(s, { videoId: null, playlistId: msg.playlistId, index: 0, playing: true, time: 0, updatedAt: Date.now() });
