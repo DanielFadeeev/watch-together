@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Смотрим вместе</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,sans-serif;background:#0f0f14;color:#eee;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:20px}
+  h1{margin:8px 0 16px}
+  .bar{display:flex;gap:8px;width:100%;max-width:960px;margin-bottom:12px}
+  input{flex:1;padding:12px;border-radius:8px;border:1px solid #333;background:#1b1b24;color:#eee;font-size:16px}
+  button{padding:12px 18px;border:0;border-radius:8px;background:#e11d48;color:#fff;font-size:16px;cursor:pointer}
+  button.alt{background:#2b2b3a}
+  #wrap{width:100%;max-width:960px;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+  #wrap iframe{width:100%;height:100%}
+  .info{margin-top:12px;color:#999;font-size:14px}
+  #home{text-align:center;margin-top:20vh}
+</style>
+</head>
+<body>
+<div id="home" hidden>
+  <h1>🍿 Смотрим вместе</h1>
+  <p>Создай комнату, отправь ссылку друзьям и смотрите YouTube синхронно.</p>
+  <button id="create">Создать комнату</button>
+</div>
+<div id="room" hidden style="width:100%;display:flex;flex-direction:column;align-items:center">
+  <h1>🍿 Смотрим вместе</h1>
+  <div class="bar">
+    <input id="url" placeholder="Вставь ссылку на YouTube-видео и нажми Enter">
+    <button id="go">Включить</button>
+    <button id="copy" class="alt">Скопировать ссылку комнаты</button>
+  </div>
+  <div id="wrap"><div id="player"></div></div>
+  <div class="info">Зрителей: <span id="users">1</span> · <span id="status">подключение…</span></div>
+</div>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+const roomId = (location.pathname.match(/^\/r\/([\w-]+)/) || [])[1];
+if (!roomId) {
+  document.getElementById('home').hidden = false;
+  document.getElementById('create').onclick = () => {
+    const id = Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 4);
+    location.href = '/r/' + id;
+  };
+} else {
+  document.getElementById('room').hidden = false;
+  let player, ready = false, pending = null, applying = false, curVideo = null;
+  const $ = (id) => document.getElementById(id);
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
+  const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
+  ws.onopen = () => $('status').textContent = 'онлайн';
+  ws.onclose = () => $('status').textContent = 'отключено, обнови страницу';
+
+  function parseId(s) {
+    s = s.trim();
+    if (/^[\w-]{11}$/.test(s)) return s;
+    try {
+      const u = new URL(s);
+      if (u.hostname === 'youtu.be') return u.pathname.slice(1, 12);
+      if (u.searchParams.get('v')) return u.searchParams.get('v');
+      const m = u.pathname.match(/\/(embed|shorts|live)\/([\w-]{11})/);
+      if (m) return m[2];
+    } catch {}
+    return null;
+  }
+  function load() {
+    const id = parseId($('url').value);
+    if (!id) return alert('Не похоже на ссылку YouTube');
+    $('url').value = '';
+    applyState({ videoId: id, playing: true, time: 0 });
+    send({ type: 'load', videoId: id });
+  }
+  $('go').onclick = load;
+  $('url').onkeydown = (e) => e.key === 'Enter' && load();
+  $('copy').onclick = () => navigator.clipboard.writeText(location.href).then(() => { $('copy').textContent = 'Скопировано ✓'; setTimeout(() => $('copy').textContent = 'Скопировать ссылку комнаты', 1500); });
+
+  function applyState(s) {
+    if (!ready) { pending = s; return; }
+    applying = true;
+    if (s.videoId && s.videoId !== curVideo) {
+      curVideo = s.videoId;
+      player.loadVideoById(s.videoId, s.time);
+      if (!s.playing) setTimeout(() => player.pauseVideo(), 500);
+    } else if (s.videoId) {
+      if (Math.abs(player.getCurrentTime() - s.time) > 1.5) player.seekTo(s.time, true);
+      s.playing ? player.playVideo() : player.pauseVideo();
+    }
+    setTimeout(() => applying = false, 800);
+  }
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'users') $('users').textContent = m.count;
+    if (m.type === 'state') applyState(m);
+  };
+
+  let lastTime = 0, lastState = -1;
+  window.onYouTubeIframeAPIReady = () => {
+    player = new YT.Player('player', {
+      width: '100%', height: '100%',
+      playerVars: { playsinline: 1, rel: 0 },
+      events: {
+        onReady: () => { ready = true; if (pending) applyState(pending); setInterval(watchSeek, 500); },
+        onStateChange: (e) => {
+          if (applying) return;
+          const t = player.getCurrentTime();
+          if (e.data === YT.PlayerState.PLAYING) send({ type: 'play', time: t });
+          else if (e.data === YT.PlayerState.PAUSED) send({ type: 'pause', time: t });
+        }
+      }
+    });
+  };
+  // detect manual seeks
+  function watchSeek() {
+    if (applying || !curVideo) return;
+    const t = player.getCurrentTime();
+    if (Math.abs(t - lastTime - 0.5) > 1.5 && player.getPlayerState() !== -1) send({ type: 'seek', time: t });
+    lastTime = t;
+  }
+}
+</script>
+</body>
+</html>

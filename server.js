@@ -1,0 +1,70 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const PORT = process.env.PORT || 3000;
+const PUB = path.join(__dirname, 'public');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
+
+// rooms: id -> { clients:Set, state:{videoId,playing,time,updatedAt} }
+const rooms = new Map();
+
+const server = http.createServer((req, res) => {
+  const url = req.url.split('?')[0];
+  let file = url === '/' || url.startsWith('/r/') ? 'index.html' : url.slice(1);
+  const full = path.join(PUB, path.normalize(file));
+  if (!full.startsWith(PUB)) { res.writeHead(403); return res.end(); }
+  fs.readFile(full, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream' });
+    res.end(data);
+  });
+});
+
+const wss = new WebSocketServer({ server });
+
+function currentTime(s) {
+  return s.playing ? s.time + (Date.now() - s.updatedAt) / 1000 : s.time;
+}
+function broadcast(room, msg, except) {
+  const data = JSON.stringify(msg);
+  for (const c of room.clients) if (c !== except && c.readyState === 1) c.send(data);
+}
+
+wss.on('connection', (ws, req) => {
+  const m = /^\/ws\/([\w-]{4,40})$/.exec(req.url.split('?')[0]);
+  if (!m) return ws.close();
+  const id = m[1];
+  let room = rooms.get(id);
+  if (!room) rooms.set(id, room = { clients: new Set(), state: { videoId: null, playing: false, time: 0, updatedAt: Date.now() } });
+  room.clients.add(ws);
+
+  const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
+  send({ type: 'state', ...room.state, time: currentTime(room.state) });
+  broadcast(room, { type: 'users', count: room.clients.size });
+  send({ type: 'users', count: room.clients.size });
+
+  ws.on('message', (raw) => {
+    let msg; try { msg = JSON.parse(raw); } catch { return; }
+    const s = room.state;
+    if (msg.type === 'load' && typeof msg.videoId === 'string' && /^[\w-]{11}$/.test(msg.videoId)) {
+      Object.assign(s, { videoId: msg.videoId, playing: true, time: 0, updatedAt: Date.now() });
+    } else if (['play', 'pause', 'seek'].includes(msg.type) && typeof msg.time === 'number') {
+      s.time = Math.max(0, msg.time);
+      s.updatedAt = Date.now();
+      if (msg.type === 'play') s.playing = true;
+      if (msg.type === 'pause') s.playing = false;
+    } else return;
+    broadcast(room, { type: 'state', ...s, time: currentTime(s), cmd: msg.type }, ws);
+  });
+
+  ws.on('close', () => {
+    room.clients.delete(ws);
+    if (!room.clients.size) setTimeout(() => { if (!room.clients.size) rooms.delete(id); }, 600000);
+    else broadcast(room, { type: 'users', count: room.clients.size });
+  });
+});
+
+server.listen(PORT, () => console.log(`http://localhost:${PORT}`));

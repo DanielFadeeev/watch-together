@@ -1,0 +1,9 @@
+{
+  "name": "watch-together",
+  "version": "1.0.0",
+  "description": "Совместный просмотр YouTube по ссылке",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ws": "^8.18.0" },
+  "license": "MIT"
+}
