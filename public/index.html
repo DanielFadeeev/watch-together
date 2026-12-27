@@ -6,6 +6,11 @@
 <title>Смотрим вместе</title>
 <style>
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  #rename-form,#copy-fallback{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+  #rename-form input,#copy-fallback input{min-width:0;flex:1 1 100%;width:100%;font-size:16px}
+  #rename-form button{min-height:44px;font-size:14px;padding:8px 12px}
+  #copy-fallback{max-width:1340px;width:100%;color:#bbb;font-size:14px}
   body{margin:0;font-family:system-ui,sans-serif;background:#0f0f14;color:#eee;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:20px}
   h1{margin:8px 0 16px}
   .bar{display:flex;gap:8px;width:100%;max-width:1340px;margin-bottom:12px}
@@ -23,6 +28,13 @@
   #voice{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
   #voice [hidden]{display:none !important}
   #voice label{font-size:13px;color:#aaa;display:flex;gap:6px;align-items:center}
+  #voice button{min-height:44px;touch-action:manipulation}
+  #voice input[type="range"]{min-width:100px;max-width:180px;min-height:44px;padding:4px;}
+  #voice #vinfo{overflow-wrap:anywhere;flex-basis:100%}
+  #voice #vrelay-label{flex-basis:100%;align-items:flex-start;color:#bbb}
+  #voice #vrelay-label input{flex:0 0 auto;width:22px;height:22px;margin:0;}
+  #voice #vrelay-status{flex-basis:100%;font-size:13px;color:#fbbf24;overflow-wrap:anywhere}
+  @media(max-width:600px){#voice{gap:6px}#voice button{flex:1 1 44%;font-size:14px;padding:8px}#voice label{flex:1 1 100%;}}
   #vinfo{color:#999;font-size:14px}
   .hint{color:#777;font-size:12px;margin-top:6px}
   #fx{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4}
@@ -58,6 +70,7 @@
     <button id="go">Включить</button>
     <button id="copy" class="alt">Скопировать ссылку комнаты</button>
   </div>
+  <div id="copy-fallback" hidden><label for="copy-url">Скопируй ссылку комнаты вручную:</label><input id="copy-url" readonly></div>
   <div id="msg" hidden></div>
   <div id="main">
     <div id="left">
@@ -68,19 +81,28 @@
         <button id="vmute" class="alt" hidden>🎤 Микрофон включён</button>
         <label id="vvol" hidden>Громкость друзей <input type="range" id="vrange" min="0" max="100" value="100"></label>
         <button id="vunlock" class="alt" hidden>🔊 Включить звук друзей</button>
+        <button id="vdirect" class="alt" hidden>🔈 Звук напрямую</button>
+        <label id="vrelay-label"><input id="vrelay" type="checkbox"> Разрешить резервный звук через сервер при сбое прямой связи (без записи; сервер получает звук)</label>
+        <button id="vrelay-request" class="alt" hidden>Не слышу друзей — запросить резерв</button>
+        <span id="vrelay-status" role="status" aria-live="polite"></span>
         <span id="vinfo" role="status" aria-live="polite"></span>
       </div>
       <div class="hint">🎧 Для звонка лучше в наушниках — тогда друзья не услышат видео из твоих колонок.</div>
     </div>
     <aside id="chat">
       <div id="chead"><b>💬 Чат</b><button id="rename" class="alt">Ник: <span id="nick"></span></button></div>
+      <form id="rename-form" hidden><input id="rename-input" maxlength="20" placeholder="Твой ник" aria-label="Новый ник" autocomplete="nickname">
+        <button type="submit">Сохранить</button><button type="button" class="alt" id="rename-cancel">Отмена</button>
+      </form>
       <div id="log"></div>
       <form id="cform"><input id="ctext" maxlength="300" placeholder="Напиши что-нибудь…" autocomplete="off"><button>➤</button></form>
     </aside>
   </div>
   <div class="info">Зрителей: <span id="users">1</span> · <span id="status">подключение…</span></div>
 </div>
-<script src="/voice.js"></script>
+<script src="/voice-relay-codec.js?v=relay2"></script>
+<script src="/voice-relay.js?v=relay2"></script>
+<script src="/voice.js?v=relay2"></script>
 <script>
 const roomId = (location.pathname.match(/^\/r\/([\w-]+)/) || [])[1];
 const $ = (id) => document.getElementById(id);
@@ -104,10 +126,23 @@ if (!roomId) {
 
 
   // ---------- Чат и реакции ----------
-  let nick = localStorage.getItem('nick');
-  if (!nick) { nick = (prompt('Как тебя зовут?') || '').trim().slice(0, 20) || 'Аноним' + Math.floor(Math.random() * 100); localStorage.setItem('nick', nick); }
-  $('nick').textContent = nick;
-  $('rename').onclick = () => { const n = (prompt('Новый ник:', nick) || '').trim().slice(0, 20); if (n) { nick = n; localStorage.setItem('nick', n); $('nick').textContent = n; } };
+  function storedNick() { try { return (localStorage.getItem('nick') || '').trim().slice(0,20); } catch { return ''; } }
+  function rememberNick(n) { try { localStorage.setItem('nick',n); } catch {} }
+  let nick=storedNick() || 'Гость' + String(1000+Math.floor(Math.random()*9000));
+  rememberNick(nick); $('nick').textContent=nick;
+  // Browser dialogs are unsupported in some mobile/in-app browsers. Startup
+  // must never depend on prompt or even on availability of localStorage.
+  $('rename').onclick=()=>{
+    $('rename-input').value=nick; $('rename-form').hidden=false;
+    $('rename-input').focus(); $('rename-input').select();
+  };
+  $('rename-cancel').onclick=()=>{$('rename-form').hidden=true};
+  $('rename-form').onsubmit=e=>{
+    e.preventDefault();
+    const n=$('rename-input').value.trim().slice(0,20);
+    if(!n){$('rename-input').focus();return;}
+    nick=n;rememberNick(n);$('nick').textContent=n;$('rename-form').hidden=true;
+  };
   const colors = ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#c084fc', '#f472b6', '#2dd4bf'];
   const colorOf = (n) => colors[[...n].reduce((a, c) => a + c.charCodeAt(0), 0) % colors.length];
   function addChat(m) {
@@ -143,38 +178,73 @@ if (!roomId) {
   // ---------- Голосовой чат (WebRTC) ----------
   const voice = new VoiceChat({
     send: m => send(m),
+    sendBinary: data => { if(ws?.readyState!==1||ws.bufferedAmount>8192)return false;ws.send(data);return true; },
     getConfig: async () => {
-      const res = await fetch('/voice-config', {cache:'no-store'});
-      if (!res.ok) throw new Error('Нет настроек голосового чата');
-      return await res.json();
+      const ctrl = new AbortController(), timer = setTimeout(()=>ctrl.abort(),10000);
+      try {
+        const res = await fetch('/voice-config', {cache:'no-store',signal:ctrl.signal,headers:{'ngrok-skip-browser-warning':'true'}});
+        if (!res.ok) throw new Error('Нет настроек голосового чата');
+        if(!res.headers.get('content-type')?.includes('application/json')) throw new Error('Вместо настроек пришла веб-страница. Если ngrok показал предупреждение, открой страницу комнаты и нажми Visit Site.');
+        return await res.json();
+      } finally { clearTimeout(timer); }
     },
     ui: state => {
-      $('vjoin').textContent = state.joining ? 'Подключаю микрофон…' : state.active ? '📞 Выйти из звонка' : '🎙 Войти в голосовой чат';
-      $('vjoin').disabled = state.joining;
+      $('vjoin').textContent = state.joining ? '✕ Отменить подключение' : state.active ? '📞 Выйти из звонка' : '🎙 Войти в голосовой чат';
       $('vmute').hidden = $('vvol').hidden = !state.active;
       $('vmute').textContent = state.muted ? '🔇 Микрофон выключен' : '🎤 Микрофон включён';
       $('vmute').classList.toggle('alt', !state.muted);
       $('vunlock').hidden = !state.blocked;
+      $('vdirect').hidden = !state.directFallback;
+      $('vrelay').checked=state.relayConsent; $('vrelay').disabled=state.relayAvailable===false;
+      $('vrelay-request').hidden=!(state.active&&state.peerCount&&state.relayAvailable);
+      $('vrelay-request').textContent=state.manualRelay?'Отменить ручной резерв':'Не слышу друзей — запросить резерв';
+      const notices=[];
+      if(state.relayCount) notices.push('🟠 Резерв через сервер: '+state.relayCount+' · экономный телефонный звук.');
+      if(state.relayWait.includes('consent')) notices.push('Прямая связь не удалась. Чтобы включить резерв, оба участника отмечают разрешение выше.');
+      if(state.relayWait.includes('capacity')) notices.push('Резерв занят другими участниками.');
+      if(state.relayWait.includes('budget')) notices.push('Достигнут лимит трафика резервного звука.');
+      if(state.relayWait.includes('disabled')) notices.push('Резерв отключён на сервере.');
+      if(state.relayError) notices.push(state.relayError);
+      $('vrelay-status').textContent=notices.join(' ');
       const status = state.count ? '🎙 В звонке: ' + state.count : '';
       const connection = state.active ? ' · Связь: ' + state.connected + '/' + Math.max(0,state.count-1) : '';
-      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Возможно, нужен TURN.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
+      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Возможно, нужен TURN.' : '') + (state.interrupted ? ' · Микрофон временно занят или приостановлен системой.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
     }
   });
-  $('vjoin').onclick = () => voice.active ? voice.leave() : voice.join();
+  $('vjoin').onclick = () => (voice.active || voice.joining) ? voice.leave() : voice.join();
   $('vmute').onclick = () => voice.mute();
+  $('vrelay').onchange = e=>voice.setRelayConsent(e.target.checked);
+  $('vrelay-request').onclick=()=>voice.toggleManualRelay();
   $('vunlock').onclick = () => voice.unlock();
+  $('vdirect').onclick = () => voice.directAudio();
   $('vrange').oninput = () => voice.setVolume($('vrange').value / 100);
-  addEventListener('pagehide', () => voice.leave());
+
 
   // ---------- WebSocket ----------
-  let ws, retry = 0;
+  let ws, retry = 0, reconnectTimer = null, probeTimer = null, lastMessage = 0, hiddenAt = 0;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+  function scheduleReconnect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, Math.min(1000 * ++retry, 5000));
+  }
   function connect() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
-    ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; };
-    ws.onclose = () => { voice.disconnected(); $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
-    ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
+    clearTimeout(reconnectTimer); reconnectTimer = null;
+    if (ws && ws.readyState < 2) return;
+    const socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
+    socket.binaryType='arraybuffer';
+    socket.onopen = () => {
+      if (ws !== socket) return;
+      retry = 0; lastMessage = Date.now(); $('status').textContent = 'онлайн';
+    };
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      ws = null; voice.disconnected(); $('status').textContent = 'переподключение…'; scheduleReconnect();
+    };
+    socket.onmessage = (e) => {
+      if (ws !== socket) return;
+      lastMessage = Date.now();
+      if(e.data instanceof ArrayBuffer){voice.onBinary(e.data);return;}
+      let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.type === 'users') $('users').textContent = m.count;
       if (m.type === 'state') applyState(m, m.cmd === 'sync');
       if (m.type === 'history') { $('log').textContent = ''; m.items.forEach(addChat); }
@@ -183,7 +253,39 @@ if (!roomId) {
       voice.onMessage(m);
     };
   }
-  setInterval(() => send({ type: 'sync' }), 5000); // keep-alive + коррекция дрейфа
+  function renewSocket() {
+    const old = ws; ws = null;
+    if (old) { try { old.close(); } catch {} }
+    voice.disconnected(); $('status').textContent = 'переподключение…'; connect();
+  }
+  function probeConnection() {
+    if (document.visibilityState === 'hidden') return;
+    voice.foreground();
+    clearTimeout(probeTimer); probeTimer = null;
+    if (!ws || ws.readyState !== 1) { renewSocket(); return; }
+    const socket = ws, since = Date.now();
+    send({type:'sync'});
+    // A mobile browser can preserve OPEN state after the OS closed the
+    // connection. Require a reply after focus/network restoration.
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      if (ws === socket && lastMessage < since && document.visibilityState !== 'hidden') renewSocket();
+    },5000);
+  }
+  addEventListener('online', probeConnection);
+  addEventListener('offline', () => { $('status').textContent = 'нет сети'; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); clearTimeout(probeTimer); probeTimer=null; }
+    else if (hiddenAt && Date.now()-hiddenAt > 1500) probeConnection();
+    else voice.foreground();
+  });
+  addEventListener('pagehide', () => { voice.leave(); clearTimeout(reconnectTimer); clearTimeout(probeTimer); });
+  addEventListener('pageshow', event=>{ if(event.persisted) probeConnection(); });
+  setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
+    if (ws?.readyState === 1 && Date.now()-lastMessage > 15000) { if(!probeTimer) probeConnection(); }
+    else send({type:'sync'});
+  },5000); // keep-alive + коррекция дрейфа
   connect();
 
   // ---------- Ссылки ----------
@@ -211,7 +313,7 @@ if (!roomId) {
     const raw = $('url').value;
     const list = parseList(raw);
     const id = parseId(raw);
-    if (!list && !id) return alert('Не похоже на ссылку YouTube');
+    if (!list && !id) { setMsg('⚠️ Не похоже на ссылку YouTube'); return; }
     $('url').value = '';
     interacted = true;
     setMsg('');
@@ -222,7 +324,11 @@ if (!roomId) {
   $('url').onkeydown = (e) => e.key === 'Enter' && load();
   $('copy').onclick = () => {
     const done = () => { $('copy').textContent = 'Скопировано ✓'; setTimeout(() => $('copy').textContent = 'Скопировать ссылку комнаты', 1500); };
-    (navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject()).then(done, () => { prompt('Скопируй ссылку:', location.href); });
+    const manual=()=>{$('copy-fallback').hidden=false;$('copy-url').value=location.href;$('copy-url').focus();$('copy-url').select();};
+    try {
+      if(navigator.clipboard?.writeText) navigator.clipboard.writeText(location.href).then(()=>{$('copy-fallback').hidden=true;done();},manual);
+      else manual();
+    } catch { manual(); }
   };
   $('start').onclick = () => {
     interacted = true;

@@ -15,6 +15,7 @@ def sample(page):
       return inbound && {bytes:inbound.bytesReceived, packets:inbound.packetsReceived, energy:inbound.totalAudioEnergy};
     }""")
 def main():
+    mobile = '--mobile' in sys.argv
     signaling_only = "--signaling-only" in sys.argv
     peer_check = "voice.peers.size===1&&[...voice.peers.values()][0].pc." + ("signalingState==='stable' && [...voice.peers.values()][0].pc.remoteDescription" if signaling_only else "connectionState==='connected'")
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -22,10 +23,11 @@ def main():
     tmp=tempfile.TemporaryDirectory()
     fixture=Path(tmp.name)
     shutil.copy2(ROOT/'server.js',fixture/'server.js')
+    shutil.copy2(ROOT/'voice-relay-server.js',fixture/'voice-relay-server.js')
     shutil.copytree(ROOT/'public',fixture/'public')
     (fixture/'node_modules').symlink_to(ROOT/'node_modules',target_is_directory=True)
     html=fixture/'public/index.html'
-    html.write_text(html.read_text().replace("  $('vjoin').onclick", "  window.voice = voice; window.reconnectForTest = () => ws.close();\n  $('vjoin').onclick",1))
+    html.write_text(html.read_text().replace("  $('vjoin').onclick", "  window.voice = voice; window.reconnectForTest = () => ws.close(); window.staleForTest = () => { ws.onmessage = ()=>{}; dispatchEvent(new Event('online')); };\n  $('vjoin').onclick",1))
     proc=subprocess.Popen(['node','server.js'],cwd=fixture,env=env)
     try:
         for i in range(50):
@@ -38,8 +40,10 @@ def main():
             try:
                 pages=[]
                 for name in ['Alice','Bob']:
-                    context=browser.new_context()
-                    context.add_init_script('localStorage.setItem("nick",'+repr(name)+')')
+                    context=browser.new_context(**(pw.devices['Pixel 7'] if name=='Alice' else pw.devices['iPhone 13']) if mobile else {})
+                    if mobile:
+                        context.add_init_script("window.prompt=()=>{throw Error('prompt() is not supported.')};localStorage.removeItem('nick')")
+                    else: context.add_init_script('localStorage.setItem("nick",'+repr(name)+')')
                     # Never load an external video.
                     context.route('https://www.youtube.com/**',lambda r:r.fulfill(body=''))
                     page=context.new_page()
@@ -49,9 +53,36 @@ def main():
 
                     pages.append(page)
                 a,b=pages
-                for p in pages:
-                    check(p,"document.getElementById('status').textContent==='онлайн'")
-                    p.locator('#vjoin').click()
+                def press(page,selector):
+                    if mobile: page.locator(selector).tap()
+                    else: page.locator(selector).click()
+                for p in pages: check(p,"document.getElementById('status').textContent==='онлайн'")
+                if mobile:
+                    for p in pages:
+                        assert p.locator('#home').is_hidden() and p.locator('#room').is_visible()
+                        check(p,"document.getElementById('nick').textContent.startsWith('Гость')")
+                        p.locator('#rename').tap();p.locator('#rename-input').fill('Ник теста')
+                        p.locator('#rename-form button[type=submit]').tap()
+                        check(p,"document.getElementById('nick').textContent==='Ник теста'&&document.getElementById('rename-form').hidden")
+                    a.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:()=>Promise.reject(Error('denied'))},configurable:true})")
+                    a.locator('#copy').tap();check(a,"!document.getElementById('copy-fallback').hidden&&document.getElementById('copy-url').value===location.href")
+                    print('PASS: prompt unavailable, nickname and rename, hidden screens and clipboard fallback')
+                if mobile:
+                    # In a mobile-sized browser, prohibit asynchronous config fetch
+                    # from preceding the permission prompt and test cancellation.
+                    a.evaluate("""() => {
+                      window.realConfig=voice.getConfig; window.realMedia=voice.mediaDevices;
+                      window.configStarted=false; window.micStartedBeforeConfig=false;
+                      voice.getConfig=()=>{window.configStarted=true;return new Promise(r=>window.resolveConfig=r)};
+                      voice.mediaDevices={getUserMedia:(...args)=>{window.micStartedBeforeConfig=!window.configStarted;return realMedia.getUserMedia(...args)}};
+                    }""")
+                    press(a,'#vjoin');check(a,"voice.joining && voice.pendingStream!==null")
+                    assert a.evaluate("micStartedBeforeConfig")
+                    a.evaluate("window.cancelTrack=voice.pendingStream.getAudioTracks()[0]")
+                    press(a,'#vjoin');check(a,"!voice.active&&!voice.joining&&cancelTrack.readyState==='ended'")
+                    a.evaluate("resolveConfig({iceServers:[]});voice.getConfig=realConfig;voice.mediaDevices=realMedia")
+                    print('PASS: mobile tap requests mic before network, cancellation releases pending track')
+                for p in pages: press(p,'#vjoin')
                 for p in pages:
                     check(p,peer_check)
                     if not signaling_only:
@@ -60,14 +91,32 @@ def main():
                     print('PASS: both peers acquired fake microphone and negotiated SDP; RTP/ICE not checked')
                 else:
                     print('PASS: both peers connected, received real RTP audio packets and nonzero audio energy',sample(a),sample(b))
+                if mobile:
+                    # Directly feed a disposable synthetic stream into the same handler
+                    # to exercise the iOS gain path without depending on network ICE.
+                    b.evaluate("""() => {
+                      const p=[...voice.peers.values()][0], ctx=voice.audioContext;
+                      if(!ctx) throw Error('iOS AudioContext missing');
+                      window.testDestination=ctx.createMediaStreamDestination();
+                      window.testOscillator=ctx.createOscillator();testOscillator.connect(testDestination);
+                      testOscillator.start();voice.attachRemote(p,testDestination.stream);
+                    }""")
+                    check(b,"[...voice.peers.values()][0].gain!==null")
                 b.locator('#vrange').fill('37')
                 check(b,"Math.abs(document.querySelector('audio[data-voice-peer]').volume-.37)<.01")
-                a.locator('#vmute').click()
+                if mobile:
+                    check(b,"Math.abs([...voice.peers.values()][0].gain.gain.value-.37)<.01")
+                    press(b,'#vdirect')
+                    check(b,"voice.audioContext===null && [...voice.peers.values()][0].gain===null && document.querySelector('audio[data-voice-peer]').srcObject===testDestination.stream")
+                    b.evaluate("testOscillator.stop(); testDestination.stream.getTracks().forEach(t=>t.stop())")
+                    print('PASS: user gesture switches iOS output to HTML audio without parallel playback')
+                    print('PASS: iPhone-UA GainNode path controls synthetic audio, without double playback')
+                press(a,'#vmute')
                 check(a,"voice.localStream.getAudioTracks().every(t=>!t.enabled)")
                 if not signaling_only:
                     time.sleep(2); n=sample(b);time.sleep(2);m=sample(b)
                     assert m['energy']-n['energy']<.01,(n,m)
-                a.locator('#vmute').click()
+                press(a,'#vmute')
                 check(a,"voice.localStream.getAudioTracks().every(t=>t.enabled)")
                 if not signaling_only:
                     time.sleep(2); assert sample(b)['energy']>m['energy']+.01
@@ -79,20 +128,20 @@ def main():
                 check(b,"document.querySelectorAll('#fx .fly').length>0")
                 print('PASS: chat and reactions unaffected')
                 # Close WebSocket, automatic reconnect establishes a fresh peer.
-                old=a.evaluate('voice.id');a.evaluate('reconnectForTest()')
+                old=a.evaluate('voice.id');a.evaluate('staleForTest()' if mobile else 'reconnectForTest()')
                 check(a,"old=>voice.id && voice.id!==old",old)
                 for p in pages:check(p,peer_check)
                 print('PASS: reconnect rebuilt connection without requesting microphone again')
                 a.evaluate('window.oldTrack = voice.localStream.getAudioTracks()[0]')
-                a.locator('#vjoin').click()
+                press(a,'#vjoin')
                 check(b,'voice.peers.size===0')
                 check(a,'!voice.active && voice.localStream===null && voice.peers.size===0 && oldTrack.readyState==="ended"')
                 a.evaluate("window.originalMedia = voice.mediaDevices; voice.mediaDevices = {getUserMedia:()=>Promise.reject(new DOMException('Denied','NotAllowedError'))}")
-                a.locator('#vjoin').click()
+                press(a,'#vjoin')
                 check(a,"!voice.active&&!voice.joining&&voice.error.includes('запрещён')")
                 a.evaluate("voice.mediaDevices=originalMedia")
                 print('PASS: permission denial is shown and can be retried')
-                a.locator('#vjoin').click()
+                press(a,'#vjoin')
                 for p in pages:check(p,peer_check)
                 print('PASS: leave releases microphone and peers; rejoin works')
             finally: browser.close()

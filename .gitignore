@@ -1,1 +1,7 @@
 node_modules
+
+.watch-together-host/
+.env
+ngrok.yml
+ngrok.yaml
+*.log

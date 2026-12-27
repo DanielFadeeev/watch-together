@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { VoiceRelayServer } = require('./voice-relay-server');
 
 const PORT = process.env.PORT || 3000;
 const PUB = path.join(__dirname, 'public');
@@ -24,19 +25,22 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 
 // rooms: id -> { clients:Set, state:{videoId,playing,time,updatedAt} }
 const rooms = new Map();
+const rawBudget = Number(process.env.VOICE_RELAY_BUDGET_MB || 500);
+const relayBudget = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.min(1024,rawBudget)*1024*1024 : 500*1024*1024;
+const relay = new VoiceRelayServer(rooms,{enabled:process.env.VOICE_WSS_RELAY!=='0',budgetBytes:relayBudget});
 
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/voice-config') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ iceServers, limit: VOICE_LIMIT }));
+    return res.end(JSON.stringify({ iceServers, limit: VOICE_LIMIT, wssRelay: relay.enabled }));
   }
   let file = url === '/' || url.startsWith('/r/') ? 'index.html' : url.slice(1);
   const full = path.join(PUB, path.normalize(file));
   if (!full.startsWith(PUB + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(full, (err, data) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     res.end(data);
   });
 });
@@ -59,7 +63,7 @@ wss.on('connection', (ws, req) => {
   const id = m[1];
   let room = rooms.get(id);
   if (!room) rooms.set(id, room = { clients: new Set(), chat: [], state: { videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
-  room.clients.add(ws);
+  room.clients.add(ws); relay.init(ws);
 
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   send({ type: 'state', ...room.state, time: currentTime(room.state) });
@@ -76,13 +80,15 @@ wss.on('connection', (ws, req) => {
   broadcast(room, { type: 'users', count: room.clients.size });
   send({ type: 'users', count: room.clients.size });
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw,isBinary) => {
+    if(isBinary) return relay.frame(ws,room,raw);
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
     const s = room.state;
     const now = Date.now();
     ws.hits = (ws.hits || []).filter((t) => now - t < 3000); ws.hits.push(now);
-    if (ws.hits.length > (msg.type === 'vsig' ? 240 : 60)) return; // ICE bursts with multiple peers
+    if (ws.hits.length > (['vsig','vrelay-consent','vrelay-check'].includes(msg.type) ? 240 : 60)) return; // ICE bursts with multiple peers
+    if(relay.control(ws,room,msg)) return;
     if (msg.type === 'vjoin') {
       if (!ws.voice && voiceIds().length >= VOICE_LIMIT)
         return send({ type: 'vdenied', reason: 'Лимит голосового чата: ' + VOICE_LIMIT });
@@ -91,7 +97,7 @@ wss.on('connection', (ws, req) => {
     }
     if (msg.type === 'vleave') {
       if (!ws.voice) return;
-      ws.voice = false;
+      ws.voice = false; relay.leave(ws,room);
       return sendVoice();
     }
     if (msg.type === 'vsig') {
@@ -135,10 +141,10 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     room.clients.delete(ws);
-    if (ws.voice) sendVoice();
+    if (ws.voice) { ws.voice=false; relay.leave(ws,room); sendVoice(); }
     if (!room.clients.size) setTimeout(() => { if (!room.clients.size) rooms.delete(id); }, 600000);
     else broadcast(room, { type: 'users', count: room.clients.size });
   });
 });
 
-server.listen(PORT, () => console.log(`http://localhost:${PORT}`));
+server.listen(PORT, '127.0.0.1', () => console.log(`http://localhost:${PORT}`));
