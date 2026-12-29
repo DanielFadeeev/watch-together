@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Смотрим вместе</title>
 <style>
   *{box-sizing:border-box}
@@ -71,7 +71,61 @@
   .bnote{grid-column:1/-1;color:#999}
   #home{text-align:center;margin-top:20vh}
   #home .logo{font-size:44px;margin:0}
-  @media(max-width:900px){#main{flex-direction:column}#side{width:100%;height:380px;min-height:0}}
+
+  /* ===== Адаптив ===== */
+  [hidden]{display:none !important}
+  #bform input{min-width:0}
+  html{-webkit-text-size-adjust:100%}
+  body{padding:0 clamp(10px,2.5vw,28px) max(24px,env(safe-area-inset-bottom));padding-left:max(clamp(10px,2.5vw,28px),env(safe-area-inset-left));padding-right:max(clamp(10px,2.5vw,28px),env(safe-area-inset-right))}
+  button,input{font-family:inherit;min-height:44px}
+  input{font-size:16px}
+  .logo{font-size:clamp(18px,2.2vw+10px,26px);white-space:nowrap}
+  #home{margin-top:clamp(40px,16vh,160px);padding:0 8px}
+  #home .logo{font-size:clamp(28px,8vw,52px);white-space:normal}
+  #home p{font-size:clamp(15px,2vw+8px,19px);color:var(--mut);max-width:34ch;margin:16px auto 24px}
+  .bar{flex-wrap:wrap}
+  .bar input{flex:1 1 240px}
+  .bar button{flex:0 0 auto;white-space:nowrap}
+  #main{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,26vw,380px);gap:clamp(10px,1.4vw,18px)}
+  #side{width:auto;min-height:0;max-height:none;height:min(calc(100dvh - 24px),780px);position:sticky;top:12px;align-self:start}
+  #np small{overflow:hidden;text-overflow:ellipsis}
+  #reacts button,#tabs button{min-height:40px}
+  .qi{min-height:56px}.qi .x{min-width:44px}
+  @media(hover:none){.card:hover{transform:none;outline:0}}
+  @media(max-width:1023px){
+    #main{grid-template-columns:minmax(0,1fr)}
+    #side{position:static;height:min(72dvh,560px)}
+    .top{justify-content:center;padding:12px 0 8px}.logo{margin-right:0}
+    .bar{max-width:none;flex-basis:100%}
+  }
+  @media(max-width:639px){
+    .top{gap:8px}
+    .bar{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+    .bar input{grid-column:1/-1}
+    .bar button{padding:10px 4px;font-size:13px}
+    #go{grid-column:1/-1}
+    #wrap{border-radius:12px}
+    #np{padding:10px 12px;gap:8px}#np button{padding:10px 12px}
+    #reacts{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;margin-inline:-2px;padding-bottom:4px}
+    #reacts button{flex:none}
+    #voice{padding:10px 12px}#voice button{flex:1 1 auto}#voice label{flex:1 1 100%}#voice input[type=range]{min-height:32px}
+    #start{font-size:16px;padding:12px 18px;width:max-content;max-width:90%}
+    #side{height:min(75dvh,600px);border-radius:12px}
+    #tabs button{font-size:12.5px;padding:8px 2px}
+    .qi img{width:80px}
+    #bm{padding:0;align-items:stretch}
+    #bbox{border-radius:0;border:0;min-height:100dvh;padding:12px;padding-top:max(12px,env(safe-area-inset-top))}
+    #bhead{flex-wrap:wrap}#bform{flex:1 1 0;min-width:0}#bclose{order:2}#bacc{order:3;flex:1 1 100%}
+    #bres{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+    .card .addq{padding:6px 8px}
+    #btabs{flex-wrap:nowrap;overflow-x:auto}#btabs button{flex:none}
+  }
+  @media(min-width:640px) and (max-width:1023px){.bar input{flex-basis:100%}.bar button{flex:1 1 auto}}
+  @media(max-width:359px){.bar{grid-template-columns:1fr 1fr}.bar #copy{grid-column:1/-1}}
+  @media(max-height:500px) and (orientation:landscape) and (max-width:1023px){
+    #wrap{max-height:calc(100dvh - 24px);margin-inline:auto;width:min(100%,calc((100dvh - 24px)*16/9))}
+  }
+  @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms !important;transition:none !important}}
 </style>
 </head>
 <body>
@@ -83,7 +137,7 @@
 <div id="room" hidden style="width:100%;display:flex;flex-direction:column;align-items:center">
   <div class="top"><div class="logo">🍿 CINEMA TOGETHER</div>
   <div class="bar">
-    <input id="url" placeholder="Ссылка на YouTube-видео или плейлист, Enter">
+    <input id="url" placeholder="Ссылка на видео или плейлист">
     <button id="go">Включить</button>
     <button id="browse" class="alt">🔎 Найти видео</button>
     <button id="addurl" class="alt" title="Добавить в очередь">＋ В очередь</button>
