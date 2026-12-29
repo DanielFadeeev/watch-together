@@ -16,7 +16,9 @@
       const img = document.createElement('img'); img.src = it.thumb || ''; img.loading = 'lazy';
       const d = document.createElement('div'); d.textContent = it.title;
       const s = document.createElement('small'); s.textContent = it.channel || ''; d.appendChild(s);
-      c.append(img, d);
+      const q = document.createElement('button'); q.className = 'addq'; q.textContent = '＋ В очередь'; q.title = 'Добавить в очередь';
+      q.onclick = (ev) => { ev.stopPropagation(); window.qAdd && window.qAdd(it.list ? { list: it.list, title: it.title } : { id: it.id, title: it.title }); q.textContent = '✓'; };
+      c.append(img, d, q);
       c.onclick = () => pick(it.list ? 'https://www.youtube.com/playlist?list=' + it.list : 'https://youtu.be/' + it.id);
       res.appendChild(c);
     }

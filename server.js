@@ -95,6 +95,27 @@ async function handleSearch(req, res) {
 
 const wss = new WebSocketServer({ server, maxPayload: 65536 });
 
+function queueMsg(room) { return { type: 'queue', queue: room.queue, hist: room.hist, title: room.state.title }; }
+function pushHistory(room) {
+  const s = room.state;
+  if (!s.videoId && !s.playlistId) return;
+  const top = room.hist[0];
+  if (top && top.id === s.videoId && top.list === s.playlistId) return;
+  room.hist.unshift({ id: s.videoId, list: s.playlistId, title: s.title }); room.hist.length = Math.min(room.hist.length, 50);
+}
+function startItem(room, it) {
+  const s = room.state;
+  pushHistory(room);
+  Object.assign(s, { videoId: it.list ? null : it.id, playlistId: it.list || null, index: 0, playing: true, time: 0, updatedAt: Date.now(), title: it.title || null, ended: false });
+  broadcast(room, { type: 'state', ...s, time: 0, cmd: 'load' });
+  broadcast(room, queueMsg(room));
+}
+function cleanItem(m) {
+  const title = String(m.title || '').slice(0, 150) || null;
+  if (typeof m.id === 'string' && /^[\w-]{11}$/.test(m.id)) return { id: m.id, title };
+  if (typeof m.list === 'string' && /^[\w-]{10,60}$/.test(m.list)) return { list: m.list, title };
+  return null;
+}
 function currentTime(s) {
   return s.playing ? s.time + (Date.now() - s.updatedAt) / 1000 : s.time;
 }
@@ -110,12 +131,13 @@ wss.on('connection', (ws, req) => {
   if (!m) return ws.close();
   const id = m[1];
   let room = rooms.get(id);
-  if (!room) rooms.set(id, room = { clients: new Set(), chat: [], state: { videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
+  if (!room) rooms.set(id, room = { clients: new Set(), chat: [], queue: [], hist: [], state: { title: null, ended: false, videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
   room.clients.add(ws);
 
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   send({ type: 'state', ...room.state, time: currentTime(room.state) });
   send({ type: 'history', items: room.chat });
+  send(queueMsg(room));
   send({ type: 'hello', id: ws.id });
   const voiceIds = () => [...room.clients].filter((c) => c.voice).map((c) => c.id);
   const sendVoice = () => {
@@ -170,14 +192,41 @@ wss.on('connection', (ws, req) => {
       if (!['❤️', '😂', '🔥', '😮', '👍', '😢', '🎉', '💀'].includes(msg.emoji)) return;
       return broadcast(room, { type: 'react', emoji: msg.emoji });
     }
+    if (msg.type === 'meta') {
+      if (typeof msg.title === 'string' && (msg.videoId === s.videoId || (s.playlistId && !s.title && msg.videoId))) {
+        if (!s.playlistId || !s.title) s.title = msg.title.slice(0, 150);
+        broadcast(room, queueMsg(room));
+      }
+      return;
+    }
+    if (msg.type === 'qadd') {
+      const it = cleanItem(msg.item || {}); if (!it || room.queue.length >= 100) return;
+      if (!s.videoId && !s.playlistId) return startItem(room, it);
+      room.queue.push(it); return broadcast(room, queueMsg(room));
+    }
+    if (msg.type === 'qremove') {
+      if (Number.isInteger(msg.i) && room.queue[msg.i]) room.queue.splice(msg.i, 1);
+      return broadcast(room, queueMsg(room));
+    }
+    if (msg.type === 'qclear') { room.queue = []; return broadcast(room, queueMsg(room)); }
+    if (msg.type === 'qplay' && Number.isInteger(msg.i) && room.queue[msg.i]) return startItem(room, room.queue.splice(msg.i, 1)[0]);
+    if (msg.type === 'hplay' && Number.isInteger(msg.i) && room.hist[msg.i]) return startItem(room, room.hist.splice(msg.i, 1)[0]);
+    if (msg.type === 'next') { if (room.queue.length) startItem(room, room.queue.shift()); return; }
+    if (msg.type === 'ended') {
+      const key = s.playlistId ? s.playlistId + ':' + s.index : s.videoId;
+      if (msg.key !== key || s.ended) return;
+      s.ended = true;
+      if (room.queue.length) startItem(room, room.queue.shift());
+      return;
+    }
     if (msg.type === 'sync') return send({ type: 'state', ...s, time: currentTime(s), cmd: 'sync' });
     if (msg.type === 'loadlist' && typeof msg.playlistId === 'string' && /^[\w-]{10,60}$/.test(msg.playlistId)) {
-      Object.assign(s, { videoId: null, playlistId: msg.playlistId, index: 0, playing: true, time: 0, updatedAt: Date.now() });
+      pushHistory(room); Object.assign(s, { videoId: null, playlistId: msg.playlistId, index: 0, playing: true, time: 0, updatedAt: Date.now(), title: null, ended: false }); broadcast(room, queueMsg(room));
     } else if (msg.type === 'load' && typeof msg.videoId === 'string' && /^[\w-]{11}$/.test(msg.videoId)) {
-      Object.assign(s, { videoId: msg.videoId, playlistId: null, index: 0, playing: true, time: 0, updatedAt: Date.now() });
+      pushHistory(room); Object.assign(s, { videoId: msg.videoId, playlistId: null, index: 0, playing: true, time: 0, updatedAt: Date.now(), title: null, ended: false }); broadcast(room, queueMsg(room));
     } else if (['play', 'pause', 'seek'].includes(msg.type) && typeof msg.time === 'number') {
       s.time = Math.max(0, msg.time);
-      if (Number.isInteger(msg.index) && s.playlistId) s.index = msg.index;
+      if (Number.isInteger(msg.index) && s.playlistId) { if (msg.index !== s.index) s.ended = false; s.index = msg.index; }
       s.updatedAt = Date.now();
       if (msg.type === 'play') s.playing = true;
       if (msg.type === 'pause') s.playing = false;
