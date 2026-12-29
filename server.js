@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { VoiceRelayServer } = require('./voice-relay-server');
 
 const PORT = process.env.PORT || 3000;
 const PUB = path.join(__dirname, 'public');
@@ -26,21 +27,24 @@ async function getIce() {
   if (!d || !k) return iceServers;
   if (turnCache.v && Date.now() - turnCache.t < 600000) return turnCache.v;
   try {
-    const r = await fetch('https://' + d + '/api/v1/turn/credentials?apiKey=' + encodeURIComponent(k));
+    const r = await fetch('https://' + d + '/api/v1/turn/credentials?apiKey=' + encodeURIComponent(k), {signal: AbortSignal.timeout(8000)});
     const j = await r.json();
-    if (Array.isArray(j) && j.length) { turnCache = { t: Date.now(), v: [...iceServers, ...j] }; return turnCache.v; }
-  } catch (e) { console.error('TURN fetch failed', e.message); }
+    if (r.ok && Array.isArray(j) && j.length && j.length <= 10 && j.every(s => s && [s.urls].flat().every(u => typeof u === 'string' && /^(stun|stuns|turn|turns):/.test(u)))) { turnCache = { t: Date.now(), v: [...iceServers, ...j] }; return turnCache.v; }
+  } catch (e) { console.error('TURN fetch failed'); }
   return turnCache.v || iceServers;
 }
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 
 // rooms: id -> { clients:Set, state:{videoId,playing,time,updatedAt} }
 const rooms = new Map();
+const rawBudget = Number(process.env.VOICE_RELAY_BUDGET_MB || 500);
+const relayBudget = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.min(1024,rawBudget)*1024*1024 : 500*1024*1024;
+const relay = new VoiceRelayServer(rooms,{enabled:process.env.VOICE_WSS_RELAY!=='0',budgetBytes:relayBudget});
 
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/voice-config') {
-    return getIce().then((ice) => jsonRes(res, 200, { iceServers: ice, limit: VOICE_LIMIT, relay: ice.some((x) => [x.urls].flat().some((u) => /^turns?:/.test(u))) }));
+    return getIce().then((ice) => jsonRes(res, 200, { iceServers: ice, limit: VOICE_LIMIT, relay: ice.some((x) => [x.urls].flat().some((u) => /^turns?:/.test(u))), wssRelay: relay.enabled }));
   }
   if (url === '/api/config') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -147,7 +151,7 @@ wss.on('connection', (ws, req) => {
   ws.cid = cid; ws.alive = true;
   ws.on('pong', () => { ws.alive = true; });
   if (cid) for (const old of room.clients) if (old.cid === cid) { room.clients.delete(old); old.terminate(); } // зависший сокет той же вкладки
-  room.clients.add(ws);
+  relay.init(ws); room.clients.add(ws);
 
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   send({ type: 'state', ...room.state, time: currentTime(room.state) });
@@ -165,13 +169,16 @@ wss.on('connection', (ws, req) => {
   broadcast(room, { type: 'users', count: room.clients.size });
   send({ type: 'users', count: room.clients.size });
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
+    if (!room.clients.has(ws)) return;
+    if (isBinary) return relay.frame(ws, room, raw);
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
     const s = room.state;
     const now = Date.now();
     ws.hits = (ws.hits || []).filter((t) => now - t < 3000); ws.hits.push(now);
-    if (ws.hits.length > (msg.type === 'vsig' ? 240 : 60)) return; // ICE bursts with multiple peers
+    if (ws.hits.length > (['vsig','vrelay-consent','vrelay-check'].includes(msg.type) ? 240 : 60)) return; // ICE bursts with multiple peers
+    if (relay.control(ws,room,msg)) return;
     if (msg.type === 'vjoin') {
       if (!ws.voice && voiceIds().length >= VOICE_LIMIT)
         return send({ type: 'vdenied', reason: 'Лимит голосового чата: ' + VOICE_LIMIT });
@@ -180,7 +187,7 @@ wss.on('connection', (ws, req) => {
     }
     if (msg.type === 'vleave') {
       if (!ws.voice) return;
-      ws.voice = false;
+      ws.voice = false; relay.leave(ws,room);
       return sendVoice();
     }
     if (msg.type === 'vsig') {
@@ -251,7 +258,7 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     room.clients.delete(ws);
-    if (ws.voice) sendVoice();
+    if (ws.voice) { ws.voice=false; relay.leave(ws,room); sendVoice(); }
     if (!room.clients.size) setTimeout(() => { if (!room.clients.size) rooms.delete(id); }, 600000);
     else broadcast(room, { type: 'users', count: room.clients.size });
   });

@@ -22,6 +22,7 @@ def main():
     tmp=tempfile.TemporaryDirectory()
     fixture=Path(tmp.name)
     shutil.copy2(ROOT/'server.js',fixture/'server.js')
+    shutil.copy2(ROOT/'voice-relay-server.js',fixture/'voice-relay-server.js')
     shutil.copytree(ROOT/'public',fixture/'public')
     (fixture/'node_modules').symlink_to(ROOT/'node_modules',target_is_directory=True)
     html=fixture/'public/index.html'

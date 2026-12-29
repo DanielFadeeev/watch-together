@@ -31,6 +31,9 @@
   #voice{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;padding:12px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px}
   #voice [hidden]{display:none !important}
   #voice label{font-size:13px;color:#aaa;display:flex;gap:6px;align-items:center}
+  #voice #vrelay-label{flex-basis:100%;align-items:flex-start;color:#bbb}
+  #voice #vrelay-label input{flex:0 0 auto;width:22px;height:22px;margin:0;}
+  #voice #vrelay-status{flex-basis:100%;font-size:13px;color:#fbbf24;overflow-wrap:anywhere}
   #vinfo{color:var(--mut);font-size:14px}
   .hint{color:#6b6b80;font-size:12px;margin-top:8px}
   #fx{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4}
@@ -154,6 +157,10 @@
         <button id="vmute" class="alt" hidden>🎤 Микрофон включён</button>
         <label id="vvol" hidden>Громкость друзей <input type="range" id="vrange" min="0" max="100" value="100"></label>
         <button id="vunlock" class="alt" hidden>🔊 Включить звук друзей</button>
+        <button id="vdirect" class="alt" hidden>🔈 Звук напрямую</button>
+        <label id="vrelay-label"><input id="vrelay" type="checkbox"> Разрешить резервный звук через сервер при сбое прямой связи (без записи; сервер получает звук)</label>
+        <button id="vrelay-request" class="alt" hidden>Не слышу друзей — запросить резерв</button>
+        <span id="vrelay-status" role="status" aria-live="polite"></span>
         <span id="vinfo" role="status" aria-live="polite"></span>
       </div>
       <div class="hint">🎧 Для звонка лучше в наушниках — тогда друзья не услышат видео из твоих колонок.</div>
@@ -186,7 +193,9 @@
     <div id="bres"></div>
   </div>
 </div>
-<script src="/voice.js"></script>
+<script src="/voice-relay-codec.js?v=voicefix1"></script>
+<script src="/voice-relay.js?v=voicefix1"></script>
+<script src="/voice.js?v=voicefix1"></script>
 <script src="/browse.js"></script>
 <script src="/queue.js"></script>
 <script>
@@ -251,26 +260,45 @@ if (!roomId) {
   // ---------- Голосовой чат (WebRTC) ----------
   const voice = new VoiceChat({
     send: m => send(m),
+    sendBinary: data => { if(ws?.readyState!==1||ws.bufferedAmount>8192)return false;ws.send(data);return true; },
     getConfig: async () => {
-      const res = await fetch('/voice-config', {cache:'no-store'});
-      if (!res.ok) throw new Error('Нет настроек голосового чата');
-      return await res.json();
+      const ctrl = new AbortController(), timer = setTimeout(()=>ctrl.abort(),10000);
+      try {
+        const res = await fetch('/voice-config', {cache:'no-store',signal:ctrl.signal,headers:{'ngrok-skip-browser-warning':'true'}});
+        if (!res.ok) throw new Error('Нет настроек голосового чата');
+        if(!res.headers.get('content-type')?.includes('application/json')) throw new Error('Вместо настроек пришла веб-страница. Если ngrok показал предупреждение, открой страницу комнаты и нажми Visit Site.');
+        return await res.json();
+      } finally { clearTimeout(timer); }
     },
     ui: state => {
-      $('vjoin').textContent = state.joining ? 'Подключаю микрофон…' : state.active ? '📞 Выйти из звонка' : '🎙 Войти в голосовой чат';
-      $('vjoin').disabled = state.joining;
+      $('vjoin').textContent = state.joining ? '✕ Отменить подключение' : state.active ? '📞 Выйти из звонка' : '🎙 Войти в голосовой чат';
       $('vmute').hidden = $('vvol').hidden = !state.active;
       $('vmute').textContent = state.muted ? '🔇 Микрофон выключен' : '🎤 Микрофон включён';
       $('vmute').classList.toggle('alt', !state.muted);
       $('vunlock').hidden = !state.blocked;
+      $('vdirect').hidden = !state.directFallback;
+      $('vrelay').checked=state.relayConsent; $('vrelay').disabled=state.relayAvailable===false;
+      $('vrelay-request').hidden=!(state.active&&state.peerCount&&state.relayAvailable);
+      $('vrelay-request').textContent=state.manualRelay?'Отменить ручной резерв':'Не слышу друзей — запросить резерв';
+      const notices=[];
+      if(state.relayCount) notices.push('🟠 Резерв через сервер: '+state.relayCount+' · экономный телефонный звук.');
+      if(state.relayWait.includes('consent')) notices.push('Прямая связь не удалась. Чтобы включить резерв, оба участника отмечают разрешение выше.');
+      if(state.relayWait.includes('capacity')) notices.push('Резерв занят другими участниками.');
+      if(state.relayWait.includes('budget')) notices.push('Достигнут лимит трафика резервного звука.');
+      if(state.relayWait.includes('disabled')) notices.push('Резерв отключён на сервере.');
+      if(state.relayError) notices.push(state.relayError);
+      $('vrelay-status').textContent=notices.join(' ');
       const status = state.count ? '🎙 В звонке: ' + state.count : '';
       const connection = state.active ? ' · Связь: ' + state.connected + '/' + Math.max(0,state.count-1) : '';
-      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Если вы в разных сетях (Wi-Fi и мобильный интернет), нужен TURN-сервер.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
+      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Попробуйте разрешить резервный звук, если прямое соединение не проходит.' : '') + (state.interrupted ? ' · Микрофон временно занят или приостановлен системой.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
     }
   });
-  $('vjoin').onclick = () => voice.active ? voice.leave() : voice.join();
+  $('vjoin').onclick = () => (voice.active || voice.joining) ? voice.leave() : voice.join();
   $('vmute').onclick = () => voice.mute();
+  $('vrelay').onchange = e=>voice.setRelayConsent(e.target.checked);
+  $('vrelay-request').onclick=()=>voice.toggleManualRelay();
   $('vunlock').onclick = () => voice.unlock();
+  $('vdirect').onclick = () => voice.directAudio();
   $('vrange').oninput = () => voice.setVolume($('vrange').value / 100);
   addEventListener('pagehide', () => voice.leave());
 
@@ -280,9 +308,11 @@ if (!roomId) {
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId + '?c=' + cid);
+    ws.binaryType = 'arraybuffer';
     ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; };
     ws.onclose = () => { voice.disconnected(); $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
     ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) { voice.onBinary(e.data); return; }
       const m = JSON.parse(e.data);
       if (m.type === 'users') $('users').textContent = m.count;
       if (m.type === 'state') applyState(m, m.cmd === 'sync');
