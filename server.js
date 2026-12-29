@@ -31,6 +31,11 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify({ iceServers, limit: VOICE_LIMIT }));
   }
+  if (url === '/api/config') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ googleClientId: process.env.GOOGLE_CLIENT_ID || null }));
+  }
+  if (url === '/api/search') return handleSearch(req, res);
   let file = url === '/' || url.startsWith('/r/') ? 'index.html' : url.slice(1);
   const full = path.join(PUB, path.normalize(file));
   if (!full.startsWith(PUB + path.sep)) { res.writeHead(403); return res.end(); }
@@ -40,6 +45,53 @@ const server = http.createServer((req, res) => {
     res.end(data);
   });
 });
+
+const searchCache = new Map();
+function jsonRes(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+async function searchYouTube(q) {
+  const hit = searchCache.get(q);
+  if (hit && Date.now() - hit.t < 300000) return hit.v;
+  let items = [];
+  const key = process.env.YOUTUBE_API_KEY;
+  if (key) {
+    const r = await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=24&q=' +
+      encodeURIComponent(q) + '&key=' + key);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error && j.error.message || 'YouTube API error');
+    items = (j.items || []).map(i => ({ id: i.id.videoId, title: i.snippet.title, channel: i.snippet.channelTitle,
+      thumb: i.snippet.thumbnails && (i.snippet.thumbnails.medium || i.snippet.thumbnails.default).url }));
+  } else { // без ключа: разбираем страницу результатов
+    const r = await fetch('https://www.youtube.com/results?hl=ru&search_query=' + encodeURIComponent(q),
+      { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'ru' } });
+    const html = await r.text();
+    const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/s);
+    if (!m) throw new Error('Не удалось получить результаты поиска');
+    const walk = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if (o.videoRenderer && o.videoRenderer.videoId) {
+        const v = o.videoRenderer;
+        items.push({ id: v.videoId, title: ((v.title.runs || [])[0] || {}).text || '',
+          channel: ((v.ownerText && v.ownerText.runs || [])[0] || {}).text || '',
+          thumb: 'https://i.ytimg.com/vi/' + v.videoId + '/mqdefault.jpg' });
+      }
+      for (const k in o) walk(o[k]);
+    };
+    walk(JSON.parse(m[1]));
+    items = items.slice(0, 24);
+  }
+  searchCache.set(q, { t: Date.now(), v: items });
+  if (searchCache.size > 200) searchCache.delete(searchCache.keys().next().value);
+  return items;
+}
+async function handleSearch(req, res) {
+  const q = (new URL(req.url, 'http://x').searchParams.get('q') || '').trim().slice(0, 100);
+  if (!q) return jsonRes(res, 400, { error: 'empty query' });
+  try { jsonRes(res, 200, { items: await searchYouTube(q) }); }
+  catch (e) { jsonRes(res, 502, { error: e.message }); }
+}
 
 const wss = new WebSocketServer({ server, maxPayload: 65536 });
 

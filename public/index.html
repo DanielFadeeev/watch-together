@@ -43,6 +43,16 @@
   #cform button{padding:10px 14px}
   @media(max-width:900px){#main{flex-direction:column}#chat{width:100%;height:340px;min-height:0}}
   #home{text-align:center;margin-top:20vh}
+  #bm{position:fixed;inset:0;background:#000b;z-index:50;display:flex;justify-content:center;align-items:flex-start;padding:30px 14px;overflow:auto}
+  #bm[hidden]{display:none}
+  #bbox{background:#15151d;border-radius:12px;padding:14px;width:100%;max-width:1000px}
+  #bhead{display:flex;gap:8px;align-items:center}#bform{display:flex;gap:8px;flex:1}
+  #btabs{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  #bres{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-top:14px}
+  .card{cursor:pointer;background:#1b1b24;border-radius:8px;overflow:hidden}.card:hover{outline:2px solid #e11d48}
+  .card img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block}
+  .card div{padding:8px;font-size:13px}.card small{color:#999;display:block;margin-top:4px}
+  .bnote{grid-column:1/-1;color:#999}
 </style>
 </head>
 <body>
@@ -56,6 +66,7 @@
   <div class="bar">
     <input id="url" placeholder="Ссылка на YouTube-видео или плейлист, Enter">
     <button id="go">Включить</button>
+    <button id="browse" class="alt">🔎 Найти видео</button>
     <button id="copy" class="alt">Скопировать ссылку комнаты</button>
   </div>
   <div id="msg" hidden></div>
@@ -80,7 +91,23 @@
   </div>
   <div class="info">Зрителей: <span id="users">1</span> · <span id="status">подключение…</span></div>
 </div>
+<div id="bm" hidden>
+  <div id="bbox">
+    <div id="bhead">
+      <form id="bform"><input id="bq" placeholder="Поиск на YouTube…" autocomplete="off"><button>Найти</button></form>
+      <button id="bacc" class="alt" hidden>👤 Войти через Google</button>
+      <button id="bclose" class="alt">✕</button>
+    </div>
+    <div id="btabs" hidden>
+      <button class="alt" data-t="liked">👍 Понравившиеся</button>
+      <button class="alt" data-t="lists">📂 Мои плейлисты</button>
+      <button class="alt" data-t="subs">📺 Подписки</button>
+    </div>
+    <div id="bres"></div>
+  </div>
+</div>
 <script src="/voice.js"></script>
+<script src="/browse.js"></script>
 <script>
 const roomId = (location.pathname.match(/^\/r\/([\w-]+)/) || [])[1];
 const $ = (id) => document.getElementById(id);
