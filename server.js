@@ -8,8 +8,7 @@ const PORT = process.env.PORT || 3000;
 const PUB = path.join(__dirname, 'public');
 const DEFAULT_ICE = [
   { urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'],
-    username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 let iceServers = DEFAULT_ICE;
 if (process.env.VOICE_ICE_SERVERS) {
@@ -20,6 +19,19 @@ if (process.env.VOICE_ICE_SERVERS) {
   } catch { throw new Error('VOICE_ICE_SERVERS must contain a valid JSON array of ICE servers'); }
 }
 const VOICE_LIMIT = 8;
+// Необязательный надёжный TURN: METERED_DOMAIN (например myapp.metered.live) + METERED_API_KEY.
+let turnCache = { t: 0, v: null };
+async function getIce() {
+  const d = process.env.METERED_DOMAIN, k = process.env.METERED_API_KEY;
+  if (!d || !k) return iceServers;
+  if (turnCache.v && Date.now() - turnCache.t < 600000) return turnCache.v;
+  try {
+    const r = await fetch('https://' + d + '/api/v1/turn/credentials?apiKey=' + encodeURIComponent(k));
+    const j = await r.json();
+    if (Array.isArray(j) && j.length) { turnCache = { t: Date.now(), v: [...iceServers, ...j] }; return turnCache.v; }
+  } catch (e) { console.error('TURN fetch failed', e.message); }
+  return turnCache.v || iceServers;
+}
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 
 // rooms: id -> { clients:Set, state:{videoId,playing,time,updatedAt} }
@@ -28,8 +40,7 @@ const rooms = new Map();
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/voice-config') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ iceServers, limit: VOICE_LIMIT }));
+    return getIce().then((ice) => jsonRes(res, 200, { iceServers: ice, limit: VOICE_LIMIT, relay: ice.some((x) => [x.urls].flat().some((u) => /^turns?:/.test(u))) }));
   }
   if (url === '/api/config') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -132,6 +143,10 @@ wss.on('connection', (ws, req) => {
   const id = m[1];
   let room = rooms.get(id);
   if (!room) rooms.set(id, room = { clients: new Set(), chat: [], queue: [], hist: [], state: { title: null, ended: false, videoId: null, playlistId: null, index: 0, playing: false, time: 0, updatedAt: Date.now() } });
+  const cid = (new URL(req.url, 'http://x').searchParams.get('c') || '').slice(0, 40);
+  ws.cid = cid; ws.alive = true;
+  ws.on('pong', () => { ws.alive = true; });
+  if (cid) for (const old of room.clients) if (old.cid === cid) { room.clients.delete(old); old.terminate(); } // зависший сокет той же вкладки
   room.clients.add(ws);
 
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
@@ -241,5 +256,9 @@ wss.on('connection', (ws, req) => {
     else broadcast(room, { type: 'users', count: room.clients.size });
   });
 });
+
+setInterval(() => {
+  for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch {} }
+}, 15000);
 
 server.listen(PORT, () => console.log(`http://localhost:${PORT}`));

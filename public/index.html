@@ -265,7 +265,7 @@ if (!roomId) {
       $('vunlock').hidden = !state.blocked;
       const status = state.count ? '🎙 В звонке: ' + state.count : '';
       const connection = state.active ? ' · Связь: ' + state.connected + '/' + Math.max(0,state.count-1) : '';
-      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Возможно, нужен TURN.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
+      $('vinfo').textContent = (status + connection + (state.failed ? ' · Не удалось соединиться со всеми. Если вы в разных сетях (Wi-Fi и мобильный интернет), нужен TURN-сервер.' : '') + (state.error ? ' · ' + state.error : '')).replace(/^ · /,'');
     }
   });
   $('vjoin').onclick = () => voice.active ? voice.leave() : voice.join();
@@ -275,10 +275,11 @@ if (!roomId) {
   addEventListener('pagehide', () => voice.leave());
 
   // ---------- WebSocket ----------
+  let cid = sessionStorage.getItem('cid'); if (!cid) { cid = Math.random().toString(36).slice(2) + Date.now().toString(36); sessionStorage.setItem('cid', cid); }
   let ws, retry = 0;
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
   function connect() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId);
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/' + roomId + '?c=' + cid);
     ws.onopen = () => { retry = 0; $('status').textContent = 'онлайн'; };
     ws.onclose = () => { voice.disconnected(); $('status').textContent = 'переподключение…'; setTimeout(connect, Math.min(1000 * ++retry, 5000)); };
     ws.onmessage = (e) => {

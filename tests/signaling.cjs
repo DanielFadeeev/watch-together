@@ -13,7 +13,7 @@ test('room membership, roster idempotence, same-room voice signaling, leave and 
   try {
     await once(child.stdout,'data');
     const config=await (await fetch('http://127.0.0.1:'+port+'/voice-config')).json();
-    assert.deepEqual(config,{iceServers:[],limit:8});
+    assert.deepEqual(config,{iceServers:[],limit:8,relay:false});
     async function client(room) {
       const ws=new WebSocket('ws://127.0.0.1:'+port+'/ws/'+room);sockets.push(ws);
       const messages=[];ws.on('message',x=>messages.push(JSON.parse(x.toString())));
